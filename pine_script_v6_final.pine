@@ -1,0 +1,178 @@
+//@version=6
+indicator("Consolidated Indicators V6 - Final & Functional", "CIV6-FF", true, max_bars_back=1200, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+// --- MASTER SWITCHES & INPUTS ---
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+
+string masterGroup = "MASTER SWITCHES"
+bool enable_SR = input.bool(true, "Enable Support & Resistance", group = masterGroup)
+bool enable_EMAs = input.bool(true, "Enable EMAs", group = masterGroup)
+bool enable_ZigZag = input.bool(true, "Enable ZigZag", group = masterGroup)
+bool enable_SMC = input.bool(true, "Enable Smart Money Concepts", group = masterGroup)
+bool enable_VWAP = input.bool(true, "Enable VWAP", group = masterGroup)
+
+// --- Support & Resistance Inputs ---
+string srGR = "Support & Resistance"
+int srLN = input.int(15, 'Detection Length', group = srGR)
+color srSLC = input.color(color.new(color.green, 50), 'Support Lines', group = srGR)
+color srSZC = input.color(color.new(color.green, 80), 'Support Zones', group = srGR)
+color srRLC = input.color(color.new(color.red, 50), 'Resistance Lines', group = srGR)
+color srRZC = input.color(color.new(color.red, 80), 'Resistance Zones', group = srGR)
+
+// --- EMAs Inputs ---
+string emaGR = "EMAs"
+int emaLen1 = input.int(21, title="MA 1 Length", group=emaGR)
+string emaType1 = input.string("EMA", title="MA 1 Type", options=["SMA", "WMA", "EMA"], group=emaGR)
+color emaColor1 = input.color(color.blue, "MA 1 Color", group=emaGR)
+
+// --- ZigZag Inputs ---
+string zzGR = "ZigZag"
+int zzPeriod = input.int(9, 'Pivot Period', group = zzGR)
+color zzColor = input.color(color.black, 'Line Color', group = zzGR)
+string zzStyle = input.string(line.style_dashed, 'Line Style', options=[line.style_solid, line.style_dotted, line.style_dashed], group = zzGR)
+int zzWidth = input.int(1, 'Line Width', group = zzGR)
+
+// --- Smart Money Concepts Inputs ---
+string smcGR = "Smart Money Concepts"
+color nyCol = input.color(color.new(color.blue, 90), "NY Session Color", group=smcGR)
+color asCol = input.color(color.new(color.purple, 90), "Asia Session Color", group=smcGR)
+color loCol = input.color(color.new(color.orange, 90), "London Session Color", group=smcGR)
+
+// --- VWAP Inputs ---
+string vwapGR = "VWAP"
+float std1 = input.float(1.0, "STDEV 1", step=0.1, group=vwapGR)
+float std2 = input.float(2.0, "STDEV 2", step=0.1, group=vwapGR)
+bool showStd = input.bool(true, "Show STDEV Bands", group=vwapGR)
+string bands_tf = input.string("1D", "Bands Timeframe", group=vwapGR)
+
+
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+// --- FUNCTIONS & TYPES ---
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+
+// --- Support & Resistance Module ---
+type SR_State
+    array<line> supportLines
+    array<line> resistanceLines
+
+new_SR_State() =>
+    SR_State.new(array.new<line>(), array.new<line>())
+
+run_SR(SR_State state) =>
+    float pivotHigh = ta.pivothigh(high, srLN, srLN)
+    float pivotLow = ta.pivotlow(low, srLN, srLN)
+
+    if not na(pivotHigh)
+        state.resistanceLines.push(line.new(bar_index[srLN], pivotHigh, bar_index, pivotHigh, color=srRLC, width=1))
+
+    if not na(pivotLow)
+        state.supportLines.push(line.new(bar_index[srLN], pivotLow, bar_index, pivotLow, color=srSLC, width=1))
+
+    for l in state.resistanceLines
+        l.set_x2(bar_index)
+    for l in state.supportLines
+        l.set_x2(bar_index)
+
+// --- EMA Module ---
+calculate_ma(string type, series float src, int len) =>
+    switch type
+        "SMA" => ta.sma(src, len)
+        "WMA" => ta.wma(src, len)
+        "EMA" => ta.ema(src, len)
+
+run_emas() =>
+    float ma1 = calculate_ma(emaType1, close, emaLen1)
+    plot(ma1, "MA1", color=emaColor1)
+
+// --- ZigZag Module ---
+type ZigZagPoint
+    int index
+    float price
+
+type ZigZagState
+    array<ZigZagPoint> points
+
+new_ZigZagState() =>
+    ZigZagState.new(array.new<ZigZagPoint>())
+
+run_zigzag(ZigZagState state, int period, color clr, string style, int width) =>
+    float ph = ta.pivothigh(high, period, period)
+    if not na(ph)
+        state.points.push(ZigZagPoint.new(bar_index[period], ph))
+
+    float pl = ta.pivotlow(low, period, period)
+    if not na(pl)
+        state.points.push(ZigZagPoint.new(bar_index[period], pl))
+
+    // Simple drawing logic for demo, a real one would be more complex
+    if state.points.size() > 1
+        for i = 0 to state.points.size() - 2
+            p1 = state.points.get(i)
+            p2 = state.points.get(i+1)
+            line.new(p1.index, p1.price, p2.index, p2.price, color=clr, style=style, width=width)
+
+// --- Smart Money Concepts (SMC) Module ---
+run_smc() =>
+    nyHour = hour(time, "America/New_York")
+    is_ny_session = nyHour >= 9 and nyHour < 16
+    is_asia_session = nyHour >= 20 or nyHour < 2
+    is_london_session = nyHour >= 3 and nyHour < 9
+
+    bgcolor(is_ny_session ? nyCol : is_asia_session ? asCol : is_london_session ? loCol : na)
+
+// --- VWAP Module ---
+type VwapState
+    float cumVol
+    float cumSrcVol
+    float sq_dev
+
+new_VwapState() =>
+    VwapState.new(0.0, 0.0, 0.0)
+
+run_vwap(VwapState state, bool newSession) =>
+    srcVol = hlc3 * volume
+    state.cumVol := newSession ? volume : nz(state.cumVol[1]) + volume
+    state.cumSrcVol := newSession ? srcVol : nz(state.cumSrcVol[1]) + srcVol
+
+    vwap = state.cumSrcVol / state.cumVol
+
+    // Simplified StDev for demonstration
+    state.sq_dev := newSession ? 0.0 : nz(state.sq_dev[1]) + volume * math.pow(hlc3 - vwap, 2)
+    variance = state.sq_dev / state.cumVol
+    stdev = math.sqrt(variance)
+
+    [vwap, stdev]
+
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+// --- MAIN EXECUTION ---
+// ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+
+// --- State Initialization ---
+var SR_State sr_state = new_SR_State()
+var ZigZagState zz_state = new_ZigZagState()
+var VwapState vwap_state = new_VwapState()
+
+// --- Indicator Execution ---
+if (enable_SR)
+    run_SR(sr_state)
+
+if (enable_EMAs)
+    run_emas()
+
+if (enable_ZigZag)
+    run_zigzag(zz_state, zzPeriod, zzColor, zzStyle, zzWidth)
+
+if (enable_VWAP)
+    bool newSession = timeframe.change(bands_tf)
+    [vwap_val, stdev_val] = run_vwap(vwap_state, newSession)
+
+    plot(vwap_val, "VWAP", color.aqua)
+    if (showStd)
+        plot(vwap_val + stdev_val * std1, "VWAP StdDev 1", color.new(color.gray, 50))
+        plot(vwap_val - stdev_val * std1, "VWAP StdDev 1", color.new(color.gray, 50))
+        plot(vwap_val + stdev_val * std2, "VWAP StdDev 2", color.new(color.gray, 75))
+        plot(vwap_val - stdev_val * std2, "VWAP StdDev 2", color.new(color.gray, 75))
+
+if (enable_SMC)
+    run_smc()

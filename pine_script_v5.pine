@@ -1,0 +1,2541 @@
+//@version=5
+indicator("Support and Resistance + Adaptive Trend [LuxAlgo]", overlay=true, max_bars_back=1200, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+//------------------------------------------------------------------------------
+// Settings
+//-----------------------------------------------------------------------------{
+
+srGR   = 'Support & Resistance Settings'
+srTT   = 'tip : in ranging markets higher timeframe resolution or higher detection length might help reduce the noise'
+srTF   = input.string('Chart', 'Detection Timeframe', options=['Chart', '15 Minutes', '1 Hour', '4 Hours', '1 Day', '1 Week'], group = srGR, tooltip = srTT)
+srLN   = input(15, 'Detection Length', group = srGR)
+
+srMR   = input.float(2, 'Support Resistance Margin', minval = .1, maxval = 10, step = .1, group = srGR)
+
+srSLC  = input(color.new(#089981, 53), '   - Support,     Lines', inline = 'srS', group = srGR)
+srSZC  = input(color.new(#089981, 83), 'Zones', inline = 'srS', group = srGR)
+srRLC  = input(color.new(#f23645, 53), '   - Resistance, Lines', inline = 'srR', group = srGR)
+srRZC  = input(color.new(#f23645, 83), 'Zones', inline = 'srR', group = srGR)
+
+srHST  = input.bool(true, 'Check Previous Historical S&R Zone', group = srGR)
+
+mnGR   = 'Manupulations'
+mnSH   = input.bool(true, 'Manupulation Zones', group = mnGR)
+mnMR   = input.float(1.3, 'Manupulation Margin', minval = .1, maxval = 10, step = .1, group = mnGR)
+mnSZC  = input(color.new(#2962ff, 73), 'Manupulation Zones, Support', inline = 'LQ', group = mnGR)
+mnRZC  = input(color.new(#ff9800, 73), 'Resistance', inline = 'LQ', group = mnGR)
+
+sigGR  = 'Signals'
+srFBT  = 'Filters the breakouts that failed to continue beyond a level'
+srFBO  = input.bool(true, 'Avoid False Breakouts', group = sigGR, tooltip = srFBT)
+
+srBUC  = input(color.new(#089981, 33), 'Breakouts, Bullish', inline = 'srB', group = sigGR)
+srBDC  = input(color.new(#f23645, 33), 'Bearish', inline = 'srB', group = sigGR)
+srBS   = input.string('Tiny', "", options=['Auto', 'Tiny', 'Small', 'Normal', 'None'], inline = 'srB', group = sigGR)
+
+srTUC  = input(color.new(#2962ff, 33), 'Tests,        Bullish', inline = 'srT', group = sigGR)
+srTDC  = input(color.new(#e040fb, 33), 'Bearish', inline = 'srT', group = sigGR)
+srTS   = input.string('Tiny', "", options=['Auto', 'Tiny', 'Small', 'Normal', 'None'], inline = 'srT', group = sigGR)
+
+srRUC  = input(color.new(#089981, 33), 'Retests,     Bullish', inline = 'srR', group = sigGR)
+srRDC  = input(color.new(#f23645, 33), 'Bearish', inline = 'srR', group = sigGR)
+srRS   = input.string('Tiny', "", options=['Auto', 'Tiny', 'Small', 'Normal', 'None'], inline = 'srR', group = sigGR)
+
+srPUC  = input(color.new(#089981, 33), 'Rejections, Bullish', inline = 'srP', group = sigGR)
+srPDC  = input(color.new(#f23645, 33), 'Bearish', inline = 'srP', group = sigGR)
+srPS   = input.string('Tiny', "", options=['Auto', 'Tiny', 'Small', 'Normal', 'None'], inline = 'srP', group = sigGR)
+
+othGR  = 'Others'
+swSH   = input.string('None', "Swing Levels", options=['Auto', 'Small', 'Normal', 'Large', 'None'], inline = 'sw', group = othGR)
+swHC   = input(color.new(#f23645, 33), 'H', inline = 'sw', group = othGR)
+swLC   = input(color.new(#089981, 33), 'L', inline = 'sw', group = othGR)
+
+//-----------------------------------------------------------------------------}
+// User Defined Types
+//-----------------------------------------------------------------------------{
+
+// @type        bar properties with their values
+//
+// @field o     (float) open price of the bar
+// @field h     (float) high price of the bar
+// @field l     (float) low price of the bar
+// @field c     (float) close price of the bar
+// @field v     (float) volume of the bar
+// @field i     (int) index of the bar
+
+type bar
+    float o = open
+    float h = high
+    float l = low
+    float c = close
+    float v = volume
+    int   i = bar_index
+
+// @type        store pivot high/low and index data
+//
+// @field x     (int)    last pivot bar index
+// @field x1    (int)    previous pivot bar index
+// @field h     (float)  last pivot high
+// @field h1    (float)  previous pivot high
+// @field l     (float)  last pivot low
+// @field l1    (float)  previous pivot low
+// @field hx    (bool)   pivot high cross status
+// @field lx    (bool)   pivot low cross status
+
+type pivotPoint
+    int    x
+    int    x1
+    float  h
+    float  h1
+    float  l
+    float  l1
+    bool   hx
+    bool   lx
+
+// @type        stores support and resistance visuals and signal status
+//
+// @field bx    (box)   support and resistance zones
+// @field lq    (box)   liquidity sweeps
+// @field ln    (line)  support and resistance levels
+// @field b     (bool)  breakout status
+// @field b     (bool)  test status
+// @field b     (bool)  retest status
+// @field b     (bool)  liqudation status
+// @field m     (float) default margin
+
+type SnR
+    box    bx
+    box    lq
+    line   ln
+    bool   b
+    bool   t
+    bool   r
+    bool   l
+    float  m
+
+//-----------------------------------------------------------------------------}
+// Variables
+//-----------------------------------------------------------------------------{
+
+bar b = bar.new()
+
+var pivotPoint pp  = pivotPoint.new()
+
+var SnR[] R = array.new<SnR> (1, SnR.new(box(na), box(na), line(na), false, false, false, false, na))
+var SnR[] S = array.new<SnR> (1, SnR.new(box(na), box(na), line(na), false, false, false, false, na))
+
+var SnR lR  = SnR.new(box(na), box(na), line(na), false, false, false, false, na)
+var SnR lS  = SnR.new(box(na), box(na), line(na), false, false, false, false, na)
+var SnR lRt = SnR.new(box(na), box(na), line(na), false, false, false, false, na)
+var SnR lSt = SnR.new(box(na), box(na), line(na), false, false, false, false, na)
+
+var int mss = 0
+
+//-----------------------------------------------------------------------------}
+// General Calculations
+//-----------------------------------------------------------------------------{
+
+int tf_m = switch srTF
+    "Chart"      => timeframe.isintraday ? timeframe.multiplier : timeframe.isdaily ? 1440 : timeframe.isweekly ? 10080 : 10080 * 30
+    "15 Minutes" => 15
+    "1 Hour"     => 60
+    "4 Hours"    => 240
+    "1 Day"      => 1440
+    "1 Week"     => 10080
+
+ch_m  = if timeframe.isintraday
+    timeframe.multiplier
+else if timeframe.isdaily
+    1440
+else if timeframe.isweekly
+    10080
+else if timeframe.ismonthly
+    10080 * 30
+
+srLN := srLN * tf_m / ch_m
+
+pHST = ta.highest(b.h, srLN)
+pLST = ta.lowest (b.l, srLN)
+
+atr   = ta.atr(17)
+isLLS = math.abs(b.l - math.min(b.o, b.c)) >= 1.618 * atr
+isLUS = math.abs(b.h - math.max(b.o, b.c)) >= 1.618 * atr
+
+vSMA  = ta.sma(nz(b.v), 17)
+isHV  = nz(b.v) >= 1.618 * vSMA
+isLV  = nz(b.v) <= 0.618 * vSMA
+vST   = isHV ? '\n *High Trading Activity' : isLV ? '\n *Low Trading Activity' : '\n *Average Trading Activity'
+
+if nz(b.v) > vSMA * 4.669
+    alert('High trading activity (Volume SPIKE) detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+srBUC := srBS != 'None' ? srBUC : color(na)
+srBDC := srBS != 'None' ? srBDC : color(na)
+srBTC  = srBS != 'None' ? color.white : color(na)
+
+srTUC := srTS != 'None' ? srTUC : color(na)
+srTDC := srTS != 'None' ? srTDC : color(na)
+srTTC  = srTS != 'None' ? color.white : color(na)
+
+srRUC := srRS != 'None' ? srRUC : color(na)
+srRDC := srRS != 'None' ? srRDC : color(na)
+srRTC  = srRS != 'None' ? color.white : color(na)
+
+//-----------------------------------------------------------------------------}
+// Functions/Methods
+//-----------------------------------------------------------------------------{
+
+// @function        calcuates cumulative volume of the given range
+//
+// @param _l        (int)  length of the range
+// @param _o        (int)  offset
+//
+// @returns         (float) cumulative volume
+
+f_getTradedVolume(_l, _o) =>
+    v = 0.
+    for x = 0 to _l - 1
+        v += volume[_o + x]
+    v
+
+// @function        converts size strings to enumerated values
+//
+// @param _l        (string) size string
+//
+// @returns         (enumeration) size enumerated value
+
+f_getSize(_s) =>
+    switch _s
+        'Tiny'   => size.tiny
+        'Small'  => size.small
+        'Normal' => size.normal
+        'Large'  => size.large
+        'Huge'   => size.huge
+        => size.auto
+
+//-----------------------------------------------------------------------------}
+// Calculations
+//-----------------------------------------------------------------------------{
+
+pp_h  = ta.pivothigh(srLN, srLN)
+
+if not na(pp_h)
+    pp.h1  := pp.h
+    pp.h   := pp_h
+    pp.x1  := pp.x
+    pp.x   := b.i[srLN]
+    pp.hx  := false
+
+    if R.size() > 1
+        lR  := R.get(0)
+        lRt := R.get(1)
+
+        if pp.h < lR.bx.get_bottom() * (1 - lR.m * .17 * srMR) or pp.h > lR.bx.get_top() * (1 + lR.m * .17 * srMR)
+            if pp.x < lR.bx.get_left() and pp.x + srLN > lR.bx.get_left() and b.c < lR.bx.get_bottom()
+                na
+            else
+                if pp.h < lRt.bx.get_bottom() * (1 - lRt.m * .17 * srMR) or pp.h > lRt.bx.get_top() * (1 + lRt.m * .17 * srMR)
+
+                    R.unshift(
+                      SnR.new(
+                         box.new(pp.x, pp.h, b.i, pp.h * (1 - ((pHST - pLST) / pHST) * .17 * srMR), border_color = color(na), bgcolor = srRZC),
+                         box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                         line.new(pp.x, pp.h, b.i, pp.h, color = srRLC, width = srMR <= .5 ? 2 : 3),
+                         false, false, false, false, (pHST - pLST) / pHST))
+
+                    lS.t := false
+                else
+                    lRt.bx.set_right(b.i)
+                    lRt.ln.set_x2(b.i)
+
+        else if lR.bx.get_top() != lS.bx.get_top()
+            lR.bx.set_right(b.i)
+            lR.ln.set_x2(b.i)
+    else
+        R.unshift(
+          SnR.new(
+             box.new(pp.x, pp.h, b.i, pp.h * (1 - ((pHST - pLST) / pHST) * .17 * srMR), border_color = color(na), bgcolor = srRZC),
+             //box.new(pp.x, pp.h, b.i, pp.h * (1 - ((pHST - pLST) / pHST) * .17 * srMR), border_color = color(na), bgcolor = color.new(color.orange, 89)),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(pp.x, pp.h, b.i, pp.h, color = srRLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, (pHST - pLST) / pHST))
+
+        lS.t := false
+
+    if swSH != 'None'
+        StS = pp.x - pp.x1
+        tradedVolume = f_getTradedVolume(StS, srLN)
+        swH = pp.h > pp.h1 ? "Higher High" : pp.h < pp.h1 ? "Lower High" : na
+        rTT = 'Swing High (' + swH + ') : ' + str.tostring(pp.h, format.mintick) +
+              (mss == -1 and pp.h < pp.h1 ? '\n    *Counter-Trend Move' : '') +
+              '\n -Price Change : ↑ %' + str.tostring((pp.h - pp.l) * 100 / pp.l , '#.##') +
+              (nz(b.v) ? '\n -Traded Volume : ' + str.tostring(tradedVolume, format.volume)  + ' (' + str.tostring(StS - 1) + ' bars)' +
+              '\n    *Average Volume/Bar : ' + str.tostring(tradedVolume / (StS - 1), format.volume) : '')
+        label.new(pp.x, pp.h, '◈', color = color(na), style = label.style_label_down, textcolor = swHC, size = f_getSize(swSH), tooltip = rTT)
+
+        alert('New ' + swH + (mss == -1 and pp.h < pp.h1 ? ' (counter-trend move)' : '') + ' formed\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+if b.c[1] > pp.h and b.c > pp.h and not pp.hx
+    pp.hx := true
+    mss := 1
+
+pp_l  = ta.pivotlow (srLN, srLN)
+
+if not na(pp_l)
+    pp.l1  := pp.l
+    pp.l   := pp_l
+    pp.x1  := pp.x
+    pp.x   := b.i[srLN]
+    pp.lx  := false
+
+    if S.size() > 2
+        lS  := S.get(0)
+        lSt := S.get(1)
+
+        if pp.l < lS.bx.get_bottom() * (1 - lS.m * .17 * srMR) or pp.l > lS.bx.get_top() * (1 + lS.m * .17 * srMR)
+            if pp.x < lS.bx.get_left() and pp.x + srLN > lS.bx.get_left() and b.c > lS.bx.get_top() //not lR.b
+                na
+            else
+                if pp.l < lSt.bx.get_bottom() * (1 - lSt.m * .17 * srMR) or pp.l > lSt.bx.get_top() * (1 + lSt.m * .17 * srMR)
+
+                    S.unshift(
+                      SnR.new(
+                         box.new(pp.x, pp.l * (1 + ((pHST - pLST) / pHST) * .17 * srMR), b.i, pp.l, border_color = color(na), bgcolor = srSZC),
+                         box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                         line.new(pp.x, pp.l, b.i, pp.l, color = srSLC, width = srMR <= .5 ? 2 : 3),
+                         false, false, false, false, (pHST - pLST) / pHST))
+
+                    lR.t := false
+                else
+                    lSt.bx.set_right(b.i)
+                    lSt.ln.set_x2(b.i)
+
+        else if lS.bx.get_bottom() != lR.bx.get_bottom()
+            lS.bx.set_right(b.i)
+            lS.ln.set_x2(b.i)
+    else
+        S.unshift(
+          SnR.new(
+             box.new(pp.x, pp.l * (1 + ((pHST - pLST) / pHST) * .17 * srMR), b.i, pp.l, border_color = color(na), bgcolor = srSZC),
+             //box.new(pp.x, pp.l * (1 + ((pHST - pLST) / pHST) * .17 * srMR), b.i, pp.l, border_color = color(na), bgcolor = color.new(color.aqua, 89)),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(pp.x, pp.l, b.i, pp.l, color = srSLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, (pHST - pLST) / pHST))
+
+        lR.t := false
+
+    if swSH != 'None'
+        StS = pp.x - pp.x1
+        tradedVolume = f_getTradedVolume(StS, srLN)
+        swL = pp.l < pp.l1 ? "Lower Low" : pp.l > pp.l1 ? "Higher Low" : na
+        sTT = 'Swing Low (' + swL + ') : ' + str.tostring(pp.l, format.mintick) +
+              (mss == 1 and pp.l > pp.l1 ? '\n    *Counter-Trend Move' : '') +
+              '\n -Price Change : ↓ %' + str.tostring((pp.h - pp.l) * 100 / pp.h , '#.##') +
+              (nz(b.v) ? '\n -Traded Volume : ' + str.tostring(tradedVolume, format.volume)  + ' (' + str.tostring(StS - 1) + ' bars)' +
+              '\n    *Average Volume/Bar : ' + str.tostring(tradedVolume / (StS - 1), format.volume) : '')
+        label.new(pp.x, pp.l, '◈', color = color(na), style = label.style_label_up, textcolor = swLC, size = f_getSize(swSH), tooltip = sTT)
+
+        alert('New ' + swL + (mss == 1 and pp.l > pp.l1 ? ' (counter-trend move)' : '') + ' formed\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+if b.c[1] < pp.l and b.c < pp.l and not pp.lx
+    pp.lx := true
+    mss := -1
+
+if R.size() > 0
+    lR := R.get(0)
+
+    if  srFBO and b.c[1] > lR.bx.get_top() * (1 + lR.m * .17) and not lR.b
+        lR.bx.set_right(b.i[1])
+        lR.ln.set_x2(b.i[1])
+        lR.b := true
+        lR.r := false
+
+        label.new(b.i[1], b.l[1] * (1 - lR.m * .017), '▲\n\nB', color = srBUC, style = label.style_label_up , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bullish Breakout' + vST[1])
+        //label.new(b.i[1], b.l[1] * (1 - lR.m * .017), '▲\n\nB', color = color.yellow, style = label.style_label_up , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bullish Breakout' + vST[1])
+
+        S.unshift(
+          SnR.new(
+             box.new(b.i[1], lR.bx.get_top(), b.i + 1, lR.bx.get_bottom(), border_color = color(na), bgcolor = srSZC),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(b.i[1], lR.bx.get_bottom(), b.i + 1, lR.bx.get_bottom(), color = srSLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, lR.m))
+        //R.remove(0)
+
+        if srBS != 'None'
+            alert('Bullish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    else if b.c[1] > lR.bx.get_top() and not lR.b and not srFBO
+        lR.bx.set_right(b.i[1])
+        lR.ln.set_x2(b.i[1])
+        lR.b := true
+        lR.r := false
+
+        label.new(b.i[1], b.l[1] * (1 - lR.m * .017), '▲\n\nB', color = srBUC, style = label.style_label_up , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bullish Breakout' + vST[1])
+
+        S.unshift(
+          SnR.new(
+             box.new(b.i[1], lR.bx.get_top(), b.i + 1, lR.bx.get_bottom(), border_color = color(na), bgcolor = srSZC),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(b.i[1], lR.bx.get_bottom(), b.i + 1, lR.bx.get_bottom(), color = srSLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, lR.m))
+        //R.remove(0)
+
+        if srBS != 'None'
+            alert('Bullish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    else if lS.b and b.o[1] < lR.bx.get_top() and b.h[1] > lR.bx.get_bottom() and b.c[1] < lR.bx.get_bottom() and not lR.r and b.i[1] != lR.bx.get_left()
+        label.new(b.i[1], b.h[1] * (1 + lR.m * .017), 'R', color = srRDC, style = label.style_label_down , textcolor = srRTC, size = f_getSize(srRS), tooltip = 'Re-test of Resistance Zone' + vST[1] )
+        lR.r := true //
+        lR.bx.set_right(b.i)
+        lR.ln.set_x2(b.i)
+
+        if srRS != 'None'
+            alert('Re-test of resistance zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    else if b.h[1] > lR.bx.get_bottom() and b.c[1] < lR.bx.get_top() and b.c < lR.bx.get_top() and not lR.t and not lR.r and not lR.b and not lS.b and b.i[1] != lR.bx.get_left()
+        label.new(b.i[1], b.h[1] * (1 + lR.m * .017), 'T', color = srTDC, style = label.style_label_down , textcolor = srTTC, size = f_getSize(srTS), tooltip = 'Test of Resistance Zone' + vST[1] )
+        lR.t := true
+        lR.bx.set_right(b.i)
+        lR.ln.set_x2(b.i)
+
+        if srTS != 'None'
+            alert('Test of resistance zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period, alert.freq_once_per_bar_close)
+
+    else if b.h > lR.bx.get_bottom() * (1 - lR.m * .17) and not lR.b //and lR.bx.get_top() != lS.bx.get_top()
+        if b.h > lR.bx.get_bottom()
+            lR.bx.set_right(b.i)
+        lR.ln.set_x2(b.i)
+
+    if isLLS[1] and isHV[1] and srPS != 'None'
+        label.new(b.i[1], b.l[1] * (1 - lR.m * .017), '', color = srPUC, style = label.style_label_up , textcolor = color.white, size = f_getSize(srPS), tooltip = 'Rejection of Lower Prices' + vST[1])
+        alert('Rejection of lower prices detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    if mnSH
+        if b.h > lR.bx.get_top() and b.c <= lR.bx.get_top() * (1 + lR.m * .17 * mnMR) and not lR.l and b.i == lR.bx.get_right()
+            if lR.lq.get_right() + srLN > b.i
+                lR.lq.set_right(b.i + 1)
+                lR.lq.set_top(math.min(math.max(b.h, lR.lq.get_top()), lR.bx.get_top() * (1 + lR.m * .17 * mnMR)))
+            else
+                lR.lq.set_lefttop(b.i[1], math.min(b.h, lR.bx.get_top() * (1 + lR.m * .17 * mnMR)))
+                lR.lq.set_rightbottom(b.i + 1, lR.bx.get_top())
+                lR.lq.set_bgcolor(mnRZC)
+
+            lR.l := true
+
+        else if b.h > lR.bx.get_top() and b.c <= lR.bx.get_top() * (1 + lR.m * .17 * mnMR) and lR.l and b.i == lR.bx.get_right()
+            lR.lq.set_right(b.i + 1)
+            lR.lq.set_top(math.min(math.max(b.h,lR.lq.get_top()), lR.bx.get_top() * (1 + lR.m * .17 * mnMR)))
+        else if lR.l and (b.c >= lR.bx.get_top() * (1 + lR.m * .17 * mnMR) or b.c < lR.bx.get_bottom())
+            lR.l := false
+
+if R.size() > 1 and srHST //and (lR.b or lS.b)// and lR.bx.get_top() != lS.bx.get_top()
+    lRt := R.get(1)
+
+    if lR.bx.get_top() != lRt.bx.get_top()
+
+        if  srFBO and b.c[1] > lRt.bx.get_top() * (1 + lRt.m * .17) and not lRt.b
+            lRt.bx.set_right(b.i[1])
+            lRt.ln.set_x2(b.i[1])
+            lRt.b := true
+            lRt.r := false
+
+            label.new(b.i[1], b.l[1] * (1 - lRt.m * .017), '▲\n\nB', color = srBUC, style = label.style_label_up , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bullish Breakout' + vST[1])
+
+            S.unshift(
+              SnR.new(
+                 box.new(b.i[1], lRt.bx.get_top(), b.i + 1, lRt.bx.get_bottom(), border_color = color(na), bgcolor = srSZC),
+                 box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                 line.new(b.i[1], lRt.bx.get_bottom(), b.i + 1, lRt.bx.get_bottom(), color = srSLC, width = srMR <= .5 ? 2 : 3),
+                 false, false, false, false, lRt.m))
+            //R.remove(1)
+
+            if srBS != 'None'
+                alert('Bullish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if b.c[1] > lRt.bx.get_top() and not lRt.b and not srFBO
+            lRt.bx.set_right(b.i[1])
+            lRt.ln.set_x2(b.i[1])
+            lRt.b := true
+            lRt.r := false
+
+            label.new(b.i[1], b.l[1] * (1 - lRt.m * .017), '▲\n\nB', color = srBUC, style = label.style_label_up , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bullish Breakout' + vST[1])
+
+            S.unshift(
+              SnR.new(
+                 box.new(b.i[1], lRt.bx.get_top(), b.i + 1, lRt.bx.get_bottom(), border_color = color(na), bgcolor = srSZC),
+                 box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                 line.new(b.i[1], lRt.bx.get_bottom(), b.i + 1, lRt.bx.get_bottom(), color = srSLC, width = srMR <= .5 ? 2 : 3),
+                 false, false, false, false, lRt.m))
+            //R.remove(1)
+
+            if srBS != 'None'
+                alert('Bullish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if lSt.b and b.o[1] < lRt.bx.get_top() and b.h[1] > lRt.bx.get_bottom() and b.c[1] < lRt.bx.get_bottom() and not lRt.r and b.i[1] != lRt.bx.get_left()
+            label.new(b.i[1], b.h[1] * (1 + lRt.m * .017), 'R', color = srRDC, style = label.style_label_down , textcolor = srRTC, size = f_getSize(srRS), tooltip = 'Re-test of Resistance Zone' + vST[1] )
+            lRt.r := true //
+            lRt.bx.set_right(b.i)
+            lRt.ln.set_x2(b.i)
+
+            if srRS != 'None'
+                alert('Re-test of resistance zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if b.h[1] > lRt.bx.get_bottom() and b.c[1] < lRt.bx.get_top() and b.c < lRt.bx.get_top() and not lRt.t and not lRt.b and not lSt.b and b.i[1] != lRt.bx.get_left()
+            label.new(b.i[1], b.h[1] * (1 + lRt.m * .017), 'T', color = srTDC, style = label.style_label_down , textcolor = srTTC, size = f_getSize(srTS), tooltip = 'Test of Resistance Zone' + vST[1] )
+            lRt.t := true
+            lRt.bx.set_right(b.i)
+            lRt.ln.set_x2(b.i)
+
+            if srTS != 'None'
+                alert('Test of resistance zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period, alert.freq_once_per_bar_close)
+
+        else if b.h > lRt.bx.get_bottom() * (1 - lRt.m * .17) and not lRt.b
+            if b.h > lRt.bx.get_bottom()
+                lRt.bx.set_right(b.i)
+            lRt.ln.set_x2(b.i)
+
+        if mnSH
+            if b.h > lRt.bx.get_top() and b.c <= lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR) and not lRt.l and b.i == lRt.bx.get_right()
+                if lRt.lq.get_right() + srLN > b.i
+                    lRt.lq.set_right(b.i + 1)
+                    lRt.lq.set_top(math.min(math.max(b.h, lRt.lq.get_top()), lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR)))
+                else
+                    lRt.lq.set_lefttop(b.i[1], math.min(b.h, lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR)))
+                    lRt.lq.set_rightbottom(b.i + 1, lRt.bx.get_top())
+                    lRt.lq.set_bgcolor(mnRZC)
+
+                lRt.l := true
+
+            else if b.h > lRt.bx.get_top() and b.c <= lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR) and lRt.l and b.i == lRt.bx.get_right()
+                lRt.lq.set_right(b.i + 1)
+                lRt.lq.set_top(math.min(math.max(b.h, lRt.lq.get_top()), lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR)))
+            else if lRt.l and (b.c >= lRt.bx.get_top() * (1 + lRt.m * .17 * mnMR) or b.c < lRt.bx.get_bottom())
+                lRt.l := false
+
+if S.size() > 1
+    lS := S.get(0)
+
+    if  srFBO and b.c[1] < lS.bx.get_bottom() * (1 - lS.m * .17) and not lS.b
+        lS.bx.set_right(b.i[1])
+        lS.ln.set_x2(b.i[1])
+        lS.b := true
+        lS.r := false
+
+        label.new(b.i[1], b.h[1] * (1 + lS.m * .017), 'B\n\n▼', color = srBDC, style = label.style_label_down , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bearish Breakout' + vST[1] )
+        //label.new(b.i[1], b.h[1] * (1 + lS.m * .017), 'B\n\n▼', color = color.yellow, style = label.style_label_down , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bearish Breakout' + vST[1] )
+
+        R.unshift(
+          SnR.new(
+             box.new(b.i[1], lS.bx.get_top(), b.i + 1, lS.bx.get_bottom(), border_color = color(na), bgcolor = srRZC),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(b.i[1], lS.bx.get_top(), b.i + 1, lS.bx.get_top(), color = srRLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, lS.m))
+        //S.remove(0)
+
+        if srBS != 'None'
+            alert('Bearish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    if  b.c[1] < lS.bx.get_bottom() and not lS.b and not srFBO
+        lS.bx.set_right(b.i[1])
+        lS.ln.set_x2(b.i[1])
+        lS.b := true
+        lS.r := false
+
+        label.new(b.i[1], b.h[1] * (1 + lS.m * .017), 'B\n\n▼', color = srBDC, style = label.style_label_down , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bearish Breakout' + vST[1] )
+
+        R.unshift(
+          SnR.new(
+             box.new(b.i[1], lS.bx.get_top(), b.i + 1, lS.bx.get_bottom(), border_color = color(na), bgcolor = srRZC),
+             box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+             line.new(b.i[1], lS.bx.get_top(), b.i + 1, lS.bx.get_top(), color = srRLC, width = srMR <= .5 ? 2 : 3),
+             false, false, false, false, lS.m))
+        //S.remove(0)
+
+        if srBS != 'None'
+            alert('Bearish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    else if lR.b and b.o[1] > lS.bx.get_bottom() and b.l[1] < lS.bx.get_top() and b.c[1] > lS.bx.get_top() and not lS.r and b.i[1] != lS.bx.get_left()
+        label.new(b.i[1], b.l[1] * (1 - lS.m * .017), 'R', color = srRUC, style = label.style_label_up , textcolor = srRTC, size = f_getSize(srRS), tooltip = 'Re-test of Support Zone' + vST[1] )
+        lS.r := true //
+        lS.bx.set_right(b.i)
+        lS.ln.set_x2(b.i)
+
+        if srRS != 'None'
+            alert('Re-test of support zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    else if b.l[1] < lS.bx.get_top() and b.c[1] > lS.bx.get_bottom() and b.c > lS.bx.get_bottom() and not lS.t and not lS.b and not lR.b and b.i[1] != lS.bx.get_left()
+        label.new(b.i[1], b.l[1] * (1 - lS.m * .017), 'T', color = srTUC, style = label.style_label_up , textcolor = srTTC, size = f_getSize(srTS), tooltip = 'Test of Support Zone' + vST[1] )
+        lS.t := true
+        lS.bx.set_right(b.i)
+        lS.ln.set_x2(b.i)
+
+        if srTS != 'None'
+            alert('Test of support zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period, alert.freq_once_per_bar_close)
+
+    else if b.l < lS.bx.get_top() * (1 + lS.m * .17) and not lS.b //and lS.bx.get_bottom() != lR.bx.get_bottom()
+        if b.l < lS.bx.get_top()
+            lS.bx.set_right(b.i)
+        lS.ln.set_x2(b.i)
+
+    if isLUS[1] and isHV[1] and srPS != 'None'
+        label.new(b.i[1], b.h[1] * (1 + lS.m * .017), '', color = srPDC, style = label.style_label_down , textcolor = color.white, size = f_getSize(srPS), tooltip = 'Rejection of Higher Prices' + vST[1] )
+        alert('Rejection of higher prices detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+    if mnSH
+        if b.l < lS.bx.get_bottom() and b.c >= lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR) and not lS.l and b.i == lS.bx.get_right()
+            if lS.lq.get_right() + srLN > b.i
+                lS.lq.set_right(b.i + 1)
+                lS.lq.set_bottom(math.max(math.min(b.l, lS.lq.get_bottom()), lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR)))
+            else
+                lS.lq.set_lefttop(b.i[1], lS.bx.get_bottom())
+                lS.lq.set_rightbottom(b.i + 1, math.max(b.l, lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR)))
+                lS.lq.set_bgcolor(mnSZC)
+
+            lS.l := true
+
+        else if b.l < lS.bx.get_bottom() and b.c >= lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR) and lS.l and b.i == lS.bx.get_right()
+            lS.lq.set_right(b.i + 1)
+            lS.lq.set_bottom(math.max(math.min(b.l, lS.lq.get_bottom()), lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR)))
+        else if lS.l and (b.c <= lS.bx.get_bottom() * (1 - lS.m * .17 * mnMR) or b.c > lS.bx.get_top())
+            lS.l := false
+
+if S.size() > 2 and srHST //and (lR.b or lS.b)// and lS.bx.get_bottom() != lR.bx.get_bottom()
+    lSt := S.get(1)
+
+    if lS.bx.get_bottom() != lSt.bx.get_bottom()
+
+        if  srFBO and b.c[1] < lSt.bx.get_bottom() * (1 - lSt.m * .17) and not lSt.b //and b.i[1] != lR.bx.get_left()
+            lSt.bx.set_right(b.i[1])
+            lSt.ln.set_x2(b.i[1])
+            lSt.b := true
+            lSt.r := false
+
+            label.new(b.i[1], b.h[1] * (1 + lSt.m * .017), 'B\n\n▼', color = srBDC, style = label.style_label_down , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bearish Breakout' + vST[1] )
+
+            R.unshift(
+              SnR.new(
+                 box.new(b.i[1], lSt.bx.get_top(), b.i + 1, lSt.bx.get_bottom(), border_color = color(na), bgcolor = srRZC),
+                 box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                 line.new(b.i[1], lSt.bx.get_top(), b.i + 1, lSt.bx.get_top(), color = srRLC, width = srMR <= .5 ? 2 : 3),
+                 false, false, false, false, lSt.m))
+            //S.remove(1)
+
+            if srBS != 'None'
+                alert('Bearish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if b.c[1] < lSt.bx.get_bottom() and not lSt.b and not srFBO //and b.i[1] != lR.bx.get_left()
+            lSt.bx.set_right(b.i[1])
+            lSt.ln.set_x2(b.i[1])
+            lSt.b := true
+            lSt.r := false
+
+            label.new(b.i[1], b.h[1] * (1 + lSt.m * .017), 'B\n\n▼', color = srBDC, style = label.style_label_down , textcolor = srBTC, size = f_getSize(srBS), tooltip = 'Bearish Breakout' + vST[1] )
+
+            R.unshift(
+              SnR.new(
+                 box.new(b.i[1], lSt.bx.get_top(), b.i + 1, lSt.bx.get_bottom(), border_color = color(na), bgcolor = srRZC),
+                 box.new(na, na, na, na, bgcolor = color(na), border_color = color(na)),
+                 line.new(b.i[1], lSt.bx.get_top(), b.i + 1, lSt.bx.get_top(), color = srRLC, width = srMR <= .5 ? 2 : 3),
+                 false, false, false, false, lSt.m))
+            //S.remove(1)
+
+            if srBS != 'None'
+                alert('Bearish breakout detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if lRt.b and b.o[1] > lSt.bx.get_bottom() and b.l[1] < lSt.bx.get_top() and b.c[1] > lSt.bx.get_top() and not lSt.r and b.i[1] != lSt.bx.get_left() //and lSt.bx.get_top() != lS.bx.get_top() //DGT
+            label.new(b.i[1], b.l[1] * (1 - lSt.m * .017), 'R', color = srRUC, style = label.style_label_up , textcolor = srRTC, size = f_getSize(srRS), tooltip = 'Re-test of Support Zone' + vST[1] )
+            lSt.r := true
+            lSt.bx.set_right(b.i)
+            lSt.ln.set_x2(b.i)
+
+            if srRS != 'None'
+                alert('Re-test of support zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period)
+
+        else if b.l[1] < lSt.bx.get_top() and b.c[1] > lSt.bx.get_bottom() and b.c > lSt.bx.get_bottom() and not lSt.t and not lSt.b and not lRt.b and b.i[1] != lSt.bx.get_left()
+            label.new(b.i[1], b.l[1] * (1 - lSt.m * .017), 'T', color = srTUC, style = label.style_label_up , textcolor = srTTC, size = f_getSize(srTS), tooltip = 'Test of Support Zone' + vST[1] )
+            lSt.t := true
+            lSt.bx.set_right(b.i)
+            lSt.ln.set_x2(b.i)
+
+            if srTS != 'None'
+                alert('Test of support zone detected\n' + syminfo.ticker + ' price (' + str.tostring(b.c, format.mintick) + '), timeframe ' + timeframe.period, alert.freq_once_per_bar_close)
+
+        else if b.l < lSt.bx.get_top() * (1 + lSt.m * .17) and not lSt.b
+            if b.l < lSt.bx.get_top()
+                lSt.bx.set_right(b.i)
+            lSt.ln.set_x2(b.i)
+
+        if mnSH
+            if b.l < lSt.bx.get_bottom() and b.c >= lSt.bx.get_bottom() * (1 - lSt.m * .17 * mnMR) and not lSt.l and b.i == lSt.bx.get_right()
+                if lSt.lq.get_right() + srLN > b.i
+                    lSt.lq.set_right(b.i + 1)
+                    lSt.lq.set_bottom(math.max(math.min(b.l, lSt.lq.get_bottom()), lSt.bx.get_bottom() * (1 - lSt.m * .17 * mnMR)))
+                else
+                    lSt.lq.set_lefttop(b.i[1], lSt.bx.get_bottom())
+                    lSt.lq.set_rightbottom(b.i + 1, math.max(b.l, lSt.bx.get_bottom() * (1 - lSt.m * .17 * mnMR)))
+                    lSt.lq.set_bgcolor(mnSZC)
+
+                lSt.l := true
+
+            else if b.l < lSt.bx.get_bottom() and b.c >= lSt.bx.get_bottom() * (1 - lSt.m * .17 * mnMR) and lSt.l and b.i == lSt.bx.get_right()
+                lSt.lq.set_right(b.i + 1)
+                lSt.lq.set_bottom(math.max(math.min(b.l, lSt.lq.get_bottom()), lSt.bx.get_bottom() * (1 - lSt.m * .17 * mnMR)))
+            else if lSt.l and (b.c <= lSt.bx.get_bottom() * (1 - lS.m * .17 * mnMR) or b.c > lSt.bx.get_top())
+                lSt.l := false
+                ///////////////////////////////////////////////////////////////////
+//@version=5
+
+// EMAS
+v1= input(21, title = "Mm N°1", group= "Ma Diaria 1")
+v2= input(30, title ="Mm N°2",group= "Ma Diaria 2")
+v3= input(150, title ="Mm N°3",group= "Ma Diaria 3")
+v4= input(200, title ="Mm N°4",group= "Ma Diaria 4")
+v5= input(10, title = "Mm N°5", group= "Ma Semanal 1")
+v6= input(30, title ="Mm N°6",group= "Ma Semanal 2")
+v7= input(50, title ="Mm N°7",group= "Ma Semanal 3")
+v8= input(200, title ="Mm N°8",group= "Ma Semanal 4")
+v10 = input (12, title = "Mm N°9", group ="Ma Mensual")
+
+p11= ta.wma (close,v1)
+p12= ta.ema (close,v1)
+p13= ta.sma (close,v1)
+
+p21= ta.wma (close,v2)
+p22= ta.ema (close,v2)
+p23= ta.sma (close,v2)
+
+p31= ta.wma (close,v3)
+p32= ta.ema (close,v3)
+p33= ta.sma (close,v3)
+
+p41= ta.wma (close,v4)
+p42= ta.ema (close,v4)
+p43= ta.sma (close,v4)
+
+p51= ta.wma (close,v5)
+p52= ta.ema (close,v5)
+p53= ta.sma (close,v5)
+
+p61= ta.wma (close,v6)
+p62= ta.ema (close,v6)
+p63= ta.sma (close,v6)
+
+p71= ta.wma (close,v7)
+p72= ta.ema (close,v7)
+p73= ta.sma (close,v7)
+
+p81= ta.wma (close,v8)
+p82= ta.ema (close,v8)
+p83= ta.sma (close,v8)
+
+p91= ta.wma (close,v10)
+p92= ta.ema (close,v10)
+p93= ta.sma (close,v10)
+
+tm1 = input.string("WMA", title="Tipo Media Movil",group= "Ma Diaria 1", options=["SMA", "WMA","EMA"])
+mm1 = tm1== "WMA"? p11 : tm1=="SMA" ? p13 : p12
+tm2 = input.string("SMA", title="Tipo Media Movil",group= "Ma Diaria 2", options=["SMA", "WMA","EMA"])
+mm2 = tm2 == "WMA"? p21 : tm2=="SMA" ? p23 : p22
+
+tm3 = input.string("EMA", title="Tipo Media Movil",group= "Ma Diaria 3", options=["SMA", "WMA","EMA"])
+mm3 = tm3 == "WMA"? p31 : tm3=="SMA" ? p33 : p32
+
+tm4 = input.string("EMA", title="Tipo Media Movil",group= "Ma Diaria 4", options=["SMA", "WMA","EMA"])
+mm4 = tm4 == "WMA"? p41 : tm4=="SMA" ? p43 : p42
+
+tm5 = input.string("WMA", title="Tipo Media Movil",group= "Ma Semanal 1", options=["SMA", "WMA","EMA"])
+mm5 = tm5 == "WMA"? p51 : tm5=="SMA" ? p53 : p52
+
+tm6 = input.string("SMA", title="Tipo Media Movil",group= "Ma Semanal 2", options=["SMA", "WMA","EMA"])
+mm6 = tm6 == "WMA"? p61 : tm6=="SMA" ? p63 : p62
+
+tm7 = input.string("EMA", title="Tipo Media Movil",group= "Ma Semanal 3", options=["SMA", "WMA","EMA"])
+mm7 = tm7 == "WMA"? p71 : tm7=="SMA" ? p73 : p72
+
+tm8 = input.string("EMA", title="Tipo Media Movil",group= "Ma Semanal 4", options=["SMA", "EMA","WMA"])
+mm8 = tm8 == "WMA"? p81 : tm8=="SMA" ? p83 : p82
+
+
+tm10 = input.string("EMA", title="Tipo Media Movil",group= "Ma Mensual", options=["SMA", "EMA","WMA"])
+mm10 = tm10 == "WMA"? p91 : tm10=="SMA" ? p93 : p92
+
+
+
+m1 = timeframe.isweekly ? mm5 : timeframe.ismonthly ? mm10 : mm1
+m2 = timeframe.isweekly ? mm6 : timeframe.ismonthly ? na : mm2
+m3 = timeframe.isweekly ? mm7 : timeframe.ismonthly ? na : mm3
+m4 = timeframe.isweekly ? mm8 : timeframe.ismonthly ? na : mm4
+
+ma1 =timeframe.isweekly ? tm5 : timeframe.ismonthly ? tm10 : tm1
+ma2=timeframe.isweekly ? tm6 : timeframe.ismonthly ? na : tm2
+ma3=timeframe.isweekly ? tm7 : timeframe.ismonthly ? na : tm3
+ma4=timeframe.isweekly ? tm8 : timeframe.ismonthly ? na : tm4
+
+
+
+
+// Dibuja la media móvil en el gráfico
+plot(m1, color=color.blue, title="Ma N°1")
+plot(m2, color=color.green, title="Ma N°2")
+plot(m3, color=color.orange, title="Ma N°3")
+plot(m4, color=color.red, title="Ma N°4")
+
+
+
+rsi1=ta.rsi(close,14)
+
+var table info = table.new(position.bottom_right,8,8,bgcolor=color.rgb(0, 0, 0), border_width=3, frame_color = color.rgb(0, 0, 0), frame_width = 3 )
+
+formatear(minimo,maximo)=>
+    por=maximo*100 / minimo - 100
+    str.tostring(por, "0.0")+ "%"
+
+esPositivo(texto)=>
+    aux= str.replace_all(texto, "-", "")
+    str.length(texto) == str.length(aux)
+
+d1= formatear(m1,close)
+d2= formatear(m2,close)
+d3= formatear(m3,close)
+d4= formatear(m4,close)
+
+
+k1 = timeframe.isweekly ? v5 : timeframe.ismonthly ? v10 : v1
+k2 = timeframe.isweekly ? v6 : timeframe.ismonthly ? na : v2
+k3 = timeframe.isweekly ? v7 : timeframe.ismonthly ? na : v3
+k4 = timeframe.isweekly ? v8 : timeframe.ismonthly ? na : v4
+
+t = timeframe.isweekly ? "W" : "D"
+p1= request.security("(BCBA:AAPL)*20/NASDAQ:AAPL",t , close)
+p2 = request.security("(BCBA:TSLA)*15/NASDAQ:TSLA",t , close)
+p3= request.security("(BCBA:GGAL)*10/NASDAQ:GGAL",t , close)
+p4= request.security("(BCBA:MELI)*120/NASDAQ:MELI",t , close)
+p5= request.security("(BCBA:AMZN)*144/NASDAQ:AMZN",t , close)
+p6 = request.security("BCBA:GOLD/NASDAQ:GOLD",t,close)
+
+
+ccl = (p1+p2+p3+p5+p4)/5
+
+pd1 = esPositivo (d1)
+pd2 = esPositivo (d2)
+pd3 = esPositivo (d3)
+pd4 = esPositivo (d4)
+
+pd5 = rsi1 < 50
+pd6 = rsi1 < 30
+pd7 = rsi1 > 70
+
+//TABLA
+s1 = request.dividends(syminfo.tickerid)
+
+s3 = if s1> 0
+    str.tostring(s1,"0.00")+"%"
+else
+    "0%"
+
+
+
+if timeframe.isweekly
+    //titulos columnas
+
+    table.cell(info,1,0, ma1+str.tostring(k1)  ,bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,2,0, ma2+str.tostring(k2), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,3,0, ma3+str.tostring(k3), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,4,0, ma4+str.tostring(k4), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,5,0, "RSI", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,6,0, "CCL", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,7,0, "Div", bgcolor=color.new(#000000, 10), text_color=color.white)
+
+
+    table.cell (info,1,3,d1,bgcolor=pd1 ? color.new(color.green,0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,2,3,d2,bgcolor=pd2 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,3,3,d3,bgcolor=pd3 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,4,3,d4,bgcolor=pd4 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,5,3,str.tostring(rsi1,"0.0"),bgcolor= pd6 ? color.new(color.green,10) : pd5? color.new(color.green, 50): pd7 ? color.new(color.red,10): color.new(color.red,50), text_color=color.rgb(255, 255, 255))
+    table.cell (info,6,3,"$"+str.tostring(ccl,"0"),bgcolor= color.new(color.green, 0), text_color=color.rgb(255, 255, 255))
+    table.cell(info,7,3, s3, bgcolor=color.new(#6d6c6c, 10), text_color=color.rgb(255, 255, 255))
+if timeframe.isdaily
+    //titulos columnas
+
+    table.cell(info,1,0, ma1+str.tostring(k1)  ,bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,2,0, ma2+str.tostring(k2), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,3,0, ma3+str.tostring(k3), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,4,0, ma4+str.tostring(k4), bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,5,0, "RSI", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,6,0, "CCL", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,7,0, "Div", bgcolor=color.new(#000000, 10), text_color=color.white)
+
+    table.cell (info,1,3,d1,bgcolor=pd1 ? color.new(color.green,0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,2,3,d2,bgcolor=pd2 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,3,3,d3,bgcolor=pd3 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,4,3,d4,bgcolor=pd4 ? color.new(color.green, 0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,5,3,str.tostring(rsi1,"0.0"),bgcolor= pd6 ? color.new(color.green,10) : pd5? color.new(color.green, 50): pd7 ? color.new(color.red,10): color.new(color.red,50), text_color=color.rgb(255, 255, 255))
+    table.cell (info,6,3,"$"+str.tostring(ccl,"0.0"),bgcolor= color.new(color.green, 0), text_color=color.rgb(255, 255, 255))
+    table.cell(info,7,3, s3, bgcolor=color.new(#6d6c6c, 10), text_color=color.rgb(255, 255, 255))
+
+if timeframe.ismonthly
+    //titulos columnas
+
+    table.cell(info,1,0, ma1+str.tostring(k1)  ,bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,2,0, "RSI", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,3,0, "CCL", bgcolor=color.new(#000000, 10), text_color=color.white)
+    table.cell(info,4,0, "Div", bgcolor=color.new(#000000, 10), text_color=color.white)
+
+    table.cell (info,1,3,d1,bgcolor=pd1 ? color.new(color.green,0) : color.new(color.red,0), text_color=color.rgb(255, 255, 255))
+    table.cell (info,2,3,str.tostring(rsi1,"0.0"),bgcolor= pd6 ? color.new(color.green,10) : pd5? color.new(color.green, 50): pd7 ? color.new(color.red,10): color.new(color.red,50), text_color=color.rgb(255, 255, 255))
+    table.cell (info,3,3,"$"+str.tostring(ccl,"0.0"),bgcolor= color.new(color.green, 0), text_color=color.rgb(255, 255, 255))
+    table.cell(info,4,3, s3, bgcolor=color.new(#6d6c6c, 10), text_color=color.rgb(255, 255, 255))
+
+//TEXTO EMAS
+c1=input(color.blue,"Color texto MM N°1",group= "Color texto")
+c2=input(color.green,"Color texto MM N°2",group= "Color texto")
+c3=input(color.orange,"Color texto MM N°3", group="Color texto")
+c4=input(color.red,"Color texto MM N°4",group= "Color texto")
+
+
+label_x = time + math.round(ta.change(time)*4)
+
+var label ema1_label = na
+ema1_label_size = size.normal
+var label ema2_label = na
+ema2_label_size = size.normal
+var label ema3_label = na
+ema3_label_size = size.normal
+var label ema4_label = na
+ema4_label_size = size.normal
+
+
+labelpadding = "     "
+
+ema1 = labelpadding+ma1+str.tostring(k1)
+ema1_label := label.new(label_x,m1, text = ema1, xloc=xloc.bar_time, color = color.green,textcolor =c1, style = label.style_none, size=size.normal)
+label.delete(ema1_label[1])
+
+ema2 = labelpadding+ma2+str.tostring(k2)
+ema2_label := label.new(label_x,m2, text = ema2, xloc=xloc.bar_time, color = color.green, textcolor = c2, style = label.style_none, size=size.normal)
+label.delete(ema2_label[1])
+
+ema3 = labelpadding+ma3+str.tostring(k3)
+ema3_label := label.new(label_x,m3, text = ema3, xloc=xloc.bar_time, color = color.green, textcolor = c3, style = label.style_none, size=size.normal)
+label.delete(ema3_label[1])
+
+ema4 = labelpadding+ma4+str.tostring(k4)
+ema4_label := label.new(label_x,m4, text = ema4, xloc=xloc.bar_time, color = color.green, textcolor = c4, style = label.style_none, size=size.normal)
+label.delete(ema4_label[1])
+
+//COLOR VOLUMEN
+avrg=ta.sma(volume,20)
+bear_big = volume >= avrg*2
+bull_big = volume > avrg *2
+big_down = color.new(color.white,0)
+barcolor(bull_big ?big_down : na,title = "Color Vela volumen")
+
+/////////////////////////////////////////////////////////////////////
+//@version=5
+
+confidence(pearsonR) =>
+    switch
+        pearsonR < 0.2  => "Extremely Weak"
+        pearsonR < 0.3  => "Very Weak"
+        pearsonR < 0.4  => "Weak"
+        pearsonR < 0.5  => "Mostly Weak"
+        pearsonR < 0.6  => "Somewhat Weak"
+        pearsonR < 0.7  => "Moderately Weak"
+        pearsonR < 0.8  => "Moderate"
+        pearsonR < 0.9  => "Moderately Strong"
+        pearsonR < 0.92 => "Mostly Strong"
+        pearsonR < 0.94 => "Strong"
+        pearsonR < 0.96 => "Very Strong"
+        pearsonR < 0.98 => "Exceptionally Strong"
+        =>                        "Ultra Strong"
+
+getTablePosition(string pos) =>
+    switch pos
+        "Bottom Right"  => position.bottom_right
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        "Top Right"     => position.top_right
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Middle Right"  => position.middle_right
+        =>                 position.middle_left // "Middle Left" - default
+
+// Calculate deviations for given length
+calcDev(float source, int length) =>
+    float logSource  = math.log(source)
+    var int period_1 = length - 1
+    if barstate.islast
+        float sumX  = 0.0
+        float sumXX = 0.0
+        float sumYX = 0.0
+        float sumY  = 0.0
+        for int i=1 to length
+            float lSrc = logSource[i-1]
+            sumX  += i
+            sumXX += i * i
+            sumYX += i * lSrc
+            sumY  +=     lSrc
+        float slope     = nz((length * sumYX - sumX * sumY) / (length * sumXX - sumX * sumX))
+        float average   = sumY / length
+        float intercept = average - (slope * sumX / length) + slope
+        float sumDev = 0.0
+        float sumDxx = 0.0
+        float sumDyy = 0.0
+        float sumDyx = 0.0
+        float regres = intercept + slope * period_1 * 0.5
+        float sumSlp = intercept
+        for int i=0 to period_1
+            float lSrc = logSource[i]
+            float dxt  =   lSrc - average
+            float dyt  = sumSlp - regres
+            lSrc   -= sumSlp
+            sumSlp += slope
+            sumDxx +=  dxt * dxt
+            sumDyy +=  dyt * dyt
+            sumDyx +=  dxt * dyt
+            sumDev += lSrc * lSrc
+        float unStdDev = math.sqrt(sumDev / period_1) // unbiased
+        float divisor  =    sumDxx * sumDyy
+        float pearsonR = nz(sumDyx / math.sqrt(divisor))
+        [unStdDev, pearsonR, slope, intercept]
+    else
+        [na, na, na, na]
+
+string t1 = "In Long-Term Channel mode, if the channel is not visible, scroll back on the chart for additional historical data. To view both Short-Term and Long-Term channels simultaneously, load this indicator twice on your chart."
+string t2 = "Pearson's R, a statistical measure in Adaptive Trend Finder, gauges the linear relationship between price and trend projection. A value closer to 1 indicates a strong positive correlation, reinforcing confidence in the trend direction based on historical price movements."
+
+sourceInput = input.source(close, title="Source")
+
+string group0 = "CHANNEL SETTINGS"
+bool   periodMode       = input.bool  (         false, "Use Long-Term Channel", group=group0, tooltip=t1)
+float  devMultiplier    = input.float (           2.0, "Deviation Multiplier:", group=group0, step=0.1)
+color  colorInput       = input.color (  color.gray,             "", group=group0, inline=group0)
+string lineStyle1       = input.string(       "Solid",             "", group=group0, inline=group0, options=["Solid", "Dotted", "Dashed"])
+string extendStyle      = input.string("Extend Right",             "", group=group0, inline=group0, options=["Extend Right", "Extend Both", "Extend None", "Extend Left"])
+int    fillTransparency = input.int   (            93, "Fill Transp:", group=group0, inline="mid", minval=0, maxval=100, step=1)
+int channelTransparency = input.int   (            40, "Line Transp:", group=group0, inline="mid", minval=0, maxval=100, step=1)
+
+string group1 = "MIDLINE SETTINGS"
+int    transpInput  = input.int   (     100,      "Transp:", group=group1, inline=group1, minval=0, maxval=100, step=10)
+int    lineWidth    = input.int   (       1,  "Line Width:", group=group1, inline=group1)
+string midLineStyle = input.string("Solid",              "", group=group1, inline=group1, options=["Dotted", "Solid", "Dashed"])
+
+string group2 = "TABLE SETTINGS"
+string tablePositionInput = input.string("Bottom Right", "Table Position", options=["Bottom Right", "Bottom Left", "Middle Right", "Middle Left", "Top Right", "Top Left", "Top Center", "Bottom Center"], group=group2)
+bool   showPearsonInput   = input.bool  (         false, "Show Pearson's R instead of Projection Confidence Level", group=group2, tooltip=t2)
+string textSizeInput      = input.string(      "Normal",      "Text Size", options=["Normal", "Large"], group=group2)
+
+var string EXTEND_STYLE = switch extendStyle
+    "Extend Right" => extend.right
+    "Extend Both"  => extend.both
+    "Extend None"  => extend.none
+    =>                extend.left
+
+// Length Inputs
+var array<int> Periods = periodMode ? array.from(na,300,350,400,450,500,550,600,650,700,750,800,850,900,950,1000,1050,1100,1150,1200) : array.from(na,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190,200)
+
+// Calculate deviations, correlation, slope, and intercepts for different lengths
+[stdDev01, pearsonR01, slope01, intercept01] = calcDev(sourceInput, Periods.get( 1))
+[stdDev02, pearsonR02, slope02, intercept02] = calcDev(sourceInput, Periods.get( 2))
+[stdDev03, pearsonR03, slope03, intercept03] = calcDev(sourceInput, Periods.get( 3))
+[stdDev04, pearsonR04, slope04, intercept04] = calcDev(sourceInput, Periods.get( 4))
+[stdDev05, pearsonR05, slope05, intercept05] = calcDev(sourceInput, Periods.get( 5))
+[stdDev06, pearsonR06, slope06, intercept06] = calcDev(sourceInput, Periods.get( 6))
+[stdDev07, pearsonR07, slope07, intercept07] = calcDev(sourceInput, Periods.get( 7))
+[stdDev08, pearsonR08, slope08, intercept08] = calcDev(sourceInput, Periods.get( 8))
+[stdDev09, pearsonR09, slope09, intercept09] = calcDev(sourceInput, Periods.get( 9))
+[stdDev10, pearsonR10, slope10, intercept10] = calcDev(sourceInput, Periods.get(10))
+[stdDev11, pearsonR11, slope11, intercept11] = calcDev(sourceInput, Periods.get(11))
+[stdDev12, pearsonR12, slope12, intercept12] = calcDev(sourceInput, Periods.get(12))
+[stdDev13, pearsonR13, slope13, intercept13] = calcDev(sourceInput, Periods.get(13))
+[stdDev14, pearsonR14, slope14, intercept14] = calcDev(sourceInput, Periods.get(14))
+[stdDev15, pearsonR15, slope15, intercept15] = calcDev(sourceInput, Periods.get(15))
+[stdDev16, pearsonR16, slope16, intercept16] = calcDev(sourceInput, Periods.get(16))
+[stdDev17, pearsonR17, slope17, intercept17] = calcDev(sourceInput, Periods.get(17))
+[stdDev18, pearsonR18, slope18, intercept18] = calcDev(sourceInput, Periods.get(18))
+[stdDev19, pearsonR19, slope19, intercept19] = calcDev(sourceInput, Periods.get(19))
+
+if barstate.islast
+    // Find the highest Pearson's R
+    float highestPearsonR = math.max(pearsonR01, pearsonR02, pearsonR03, pearsonR04, pearsonR05, pearsonR06, pearsonR07, pearsonR08, pearsonR09, pearsonR10, pearsonR11, pearsonR12, pearsonR13, pearsonR14, pearsonR15, pearsonR16, pearsonR17, pearsonR18, pearsonR19)
+
+    // Determine selected length, slope, intercept, and deviations
+    int   detectedPeriod  = na
+    float detectedSlope   = na
+    float detectedIntrcpt = na
+    float detectedStdDev  = na
+
+    switch highestPearsonR
+        pearsonR01 =>
+            detectedPeriod  := Periods.get(1)
+            detectedSlope   :=     slope01
+            detectedIntrcpt := intercept01
+            detectedStdDev  :=    stdDev01
+        pearsonR02 =>
+            detectedPeriod  := Periods.get(2)
+            detectedSlope   :=     slope02
+            detectedIntrcpt := intercept02
+            detectedStdDev  :=    stdDev02
+        pearsonR03 =>
+            detectedPeriod  := Periods.get(3)
+            detectedSlope   :=     slope03
+            detectedIntrcpt := intercept03
+            detectedStdDev  :=    stdDev03
+        pearsonR04 =>
+            detectedPeriod  := Periods.get(4)
+            detectedSlope   :=     slope04
+            detectedIntrcpt := intercept04
+            detectedStdDev  :=    stdDev04
+        pearsonR05 =>
+            detectedPeriod  := Periods.get(5)
+            detectedSlope   :=     slope05
+            detectedIntrcpt := intercept05
+            detectedStdDev  :=    stdDev05
+        pearsonR06 =>
+            detectedPeriod  := Periods.get(6)
+            detectedSlope   :=     slope06
+            detectedIntrcpt := intercept06
+            detectedStdDev  :=    stdDev06
+        pearsonR07 =>
+            detectedPeriod  := Periods.get(7)
+            detectedSlope   :=     slope07
+            detectedIntrcpt := intercept07
+            detectedStdDev  :=    stdDev07
+        pearsonR08 =>
+            detectedPeriod  := Periods.get(8)
+            detectedSlope   :=     slope08
+            detectedIntrcpt := intercept08
+            detectedStdDev  :=    stdDev08
+        pearsonR09 =>
+            detectedPeriod  := Periods.get(9)
+            detectedSlope   :=     slope09
+            detectedIntrcpt := intercept09
+            detectedStdDev  :=    stdDev09
+        pearsonR10 =>
+            detectedPeriod  := Periods.get(10)
+            detectedSlope   :=     slope10
+            detectedIntrcpt := intercept10
+            detectedStdDev  :=    stdDev10
+        pearsonR11 =>
+            detectedPeriod  := Periods.get(11)
+            detectedSlope   :=     slope11
+            detectedIntrcpt := intercept11
+            detectedStdDev  :=    stdDev11
+        pearsonR12 =>
+            detectedPeriod  := Periods.get(12)
+            detectedSlope   :=     slope12
+            detectedIntrcpt := intercept12
+            detectedStdDev  :=    stdDev12
+        pearsonR13 =>
+            detectedPeriod  := Periods.get(13)
+            detectedSlope   :=     slope13
+            detectedIntrcpt := intercept13
+            detectedStdDev  :=    stdDev13
+        pearsonR14 =>
+            detectedPeriod  := Periods.get(14)
+            detectedSlope   :=     slope14
+            detectedIntrcpt := intercept14
+            detectedStdDev  :=    stdDev14
+        pearsonR15 =>
+            detectedPeriod  := Periods.get(15)
+            detectedSlope   :=     slope15
+            detectedIntrcpt := intercept15
+            detectedStdDev  :=    stdDev15
+        pearsonR16 =>
+            detectedPeriod  := Periods.get(16)
+            detectedSlope   :=     slope16
+            detectedIntrcpt := intercept16
+            detectedStdDev  :=    stdDev16
+        pearsonR17 =>
+            detectedPeriod  := Periods.get(17)
+            detectedSlope   :=     slope17
+            detectedIntrcpt := intercept17
+            detectedStdDev  :=    stdDev17
+        pearsonR18 =>
+            detectedPeriod  := Periods.get(18)
+            detectedSlope   :=     slope18
+            detectedIntrcpt := intercept18
+            detectedStdDev  :=    stdDev18
+        => // pearsonR19
+            detectedPeriod  := Periods.get(19)
+            detectedSlope   :=     slope19
+            detectedIntrcpt := intercept19
+            detectedStdDev  :=    stdDev19
+
+    var line upperLine = na,   var linefill upperFill = na
+    var line  baseLine = na
+    var line lowerLine = na,   var linefill lowerFill = na
+
+    // Calculate start and end price based on detected slope and intercept
+    float startPrice = math.exp(detectedIntrcpt + detectedSlope * (detectedPeriod - 1))
+    float   endPrice = math.exp(detectedIntrcpt)
+
+    int         startAtBar = bar_index - detectedPeriod + 1
+    var color ChannelColor = color.new(colorInput, channelTransparency)
+
+    if na(baseLine)
+        baseLine := line.new(startAtBar, startPrice, bar_index, endPrice,
+                             width=lineWidth, extend=EXTEND_STYLE,
+                             color=color.new(colorInput, transpInput),
+                             style=midLineStyle == "Dotted" ? line.style_dotted :
+                                   midLineStyle == "Dashed" ? line.style_dashed : line.style_solid)
+    else
+        line.set_xy1(baseLine, startAtBar, startPrice)
+        line.set_xy2(baseLine,  bar_index,   endPrice)
+
+    float upperStartPrice = startPrice * math.exp(devMultiplier * detectedStdDev)
+    float upperEndPrice   =   endPrice * math.exp(devMultiplier * detectedStdDev)
+    if na(upperLine)
+        upperLine := line.new(startAtBar, upperStartPrice, bar_index, upperEndPrice,
+                             width=1, extend=EXTEND_STYLE,
+                             color=ChannelColor,
+                             style=lineStyle1 == "Dotted" ? line.style_dotted :
+                                   lineStyle1 == "Dashed" ? line.style_dashed : line.style_solid)
+    else
+        line.set_xy1  (upperLine, startAtBar, upperStartPrice)
+        line.set_xy2  (upperLine,  bar_index,   upperEndPrice)
+        line.set_color(upperLine, colorInput)
+
+    float lowerStartPrice = startPrice / math.exp(devMultiplier * detectedStdDev)
+    float   lowerEndPrice =   endPrice / math.exp(devMultiplier * detectedStdDev)
+    if na(lowerLine)
+        lowerLine := line.new(startAtBar, lowerStartPrice, bar_index, lowerEndPrice,
+                             width=1, extend=EXTEND_STYLE,
+                             color=ChannelColor,
+                             style=lineStyle1 == "Dotted" ? line.style_dotted :
+                                   lineStyle1 == "Dashed" ? line.style_dashed : line.style_solid)
+    else
+        line.set_xy1  (lowerLine, startAtBar, lowerStartPrice)
+        line.set_xy2  (lowerLine,  bar_index,   lowerEndPrice)
+        line.set_color(lowerLine, colorInput)
+
+    if na(upperFill)
+        upperFill := linefill.new(upperLine, baseLine, color=color.new(colorInput, fillTransparency))
+    if na(lowerFill)
+        lowerFill := linefill.new(baseLine, lowerLine, color=color.new(colorInput, fillTransparency))
+
+    var table t = na
+    if periodMode
+        t := table.new(position.bottom_center, 3, 2)
+    else
+        t := table.new(getTablePosition(tablePositionInput), 3, 2)
+
+    string text1 = periodMode ? "Auto-Selected Period (Long Term): " + str.tostring(detectedPeriod)
+                              : "Auto-Selected Period: "             + str.tostring(detectedPeriod)
+    var colorInputLight = color.new(colorInput, 40)
+    table.cell(t, 0, 0, text1, text_color=colorInputLight, text_size=textSizeInput == "Large" ? size.large : size.normal)
+    if showPearsonInput
+        table.cell(t, 1, 0, "Pearson's R: " + str.tostring(detectedSlope > 0.0 ? -highestPearsonR : highestPearsonR, "#.###"), text_color=colorInput, text_size=textSizeInput == "Large" ? size.large : size.normal)
+    else
+        table.cell(t, 1, 0, "Trend Strength: " + confidence(highestPearsonR), text_color=colorInput, text_size=textSizeInput == "Large" ? size.large : size.normal)
+////////////////////////////////////////////////////////
+//@version=5
+
+// // Input and Setting
+// //Short Term Zig Zag Line
+ShShTZ = input.bool(true , 'Show Short term Zig Zag Line', group = 'Short Term Zig Zag') //Show Short Term Zig Zag
+PPShTZ = input.int(3 ,'Pivot Period Short Term Zig Zag Line' , group = 'Short Term Zig Zag') //Pivot Period Short Term Zig Zag
+ShTZLS = input.string(line.style_dashed , 'Short Term Zig Zag Line Style' , options = [line.style_solid ,line.style_dotted , line.style_dashed], group = 'Short Term Zig Zag' ) //Short Term Zig Zag Line Style
+ShTZLC = input.color(color.rgb(0, 0, 0) , 'Short Term Zig Zag Line Color' , group = 'Short Term Zig Zag')  //Short Term Zig Zag Line Color
+ShTZLW = input.int(1 ,'Short Term Zig Zag Line Width' , group = 'Short Term Zig Zag')//Short Term Zig Zag Line Width
+//Short Term Label
+ShShTL = input.bool(true , 'Show Short Term Label', group = 'Short Term Label') //Show Short Term Label
+ShTLC =  input.color(color.rgb(0, 0, 0) , 'Short Term Label Color' , group = 'Short Term Label')//Short Term Label Color
+ShTLS =  input.string(size.tiny , 'Short Term Label size' , options = [size.auto, size.tiny, size.small, size.normal, size.large, size.huge], group = 'Short Term Label' )//Short Term Label size
+
+//Long Term Zig Zag Line
+ShLTZ = input.bool(true , 'Show Long term Zig Zag Line', group = 'Long Term Zig Zag') //Show Long Term Zig Zag
+PPLTZ = input.int(9 ,'Pivot Period Long Term Zig Zag Line' , group = 'Long Term Zig Zag') //Pivot Period Long Term Zig Zag
+LTZLS = input.string(line.style_solid , 'Long Term Zig Zag Line Style' , options = [line.style_solid ,line.style_dotted , line.style_dashed], group = 'Long Term Zig Zag' ) //Long Term Zig Zag Line Style
+LTZLC = input.color(color.rgb(66, 187, 9) , 'Long Term Zig Zag Line Color' , group = 'Long Term Zig Zag')  //Long Term Zig Zag Line Color
+LTZLW = input.int(1 ,'Long Term Zig Zag Line Width' , group = 'Long Term Zig Zag')//Long Term Zig Zag Line Width
+//Long Term Label
+LShTL = input.bool(true , 'Show Long Term Label', group = 'Long Term Label') //Show Long Term Label
+LTLC =  input.color(color.rgb(42, 116, 8) , 'Long Term Label Color' , group = 'Long Term Label')//Long Term Label Color
+LTLS =  input.string(size.small , 'Long Term Label size' , options = [size.auto, size.tiny, size.small, size.normal, size.large, size.huge], group = 'Long Term Label' )//Long Term Label size
+
+//Support and resistance
+Show_Supportmn= input.bool(false, 'Show Last Major Support',
+ tooltip = 'Last Major Support' , group = 'Support and Resistance')
+Show_Resistancemn = input.bool(false, 'Show Last Major Resistance',
+ tooltip = 'Last Major Resistance' , group = 'Support and Resistance')
+
+Show_SupportMJ = input.bool(false, 'Show Last Minor Support',
+ tooltip = 'Last Minor Support' , group = 'Support and Resistance')
+Show_ResistanceMJ = input.bool(false, 'Show Last Minor Resistance',
+ tooltip = 'Last Minor Resistance' , group = 'Support and Resistance')
+
+// Zig Zag Function
+ZigZag(OPEN ,HIGH ,LOW ,CLOSE ,BAR_INDEX ,PiPe , SHOW_LINE ,STYLE_LINE , COLOR_LINE, WIDTH_LINE ,SHOW_LABEL ,COLOR_LABEL , SIZE_LABEL , Show_Support , Show_Resistance) => //{PiPe : Pivot Period}
+    Open = OPEN
+    High = HIGH
+    Low = LOW
+    Close = CLOSE
+    Bar_Index = BAR_INDEX
+    PP = PiPe
+    Show_Line = SHOW_LINE
+    Style_Line = STYLE_LINE
+    Color_Line = COLOR_LINE
+    Width_Line = WIDTH_LINE
+    Show_Label = SHOW_LABEL
+    Color_Label = COLOR_LABEL
+    Size_Label =  SIZE_LABEL
+    var ArrayType = array.new_string()
+    var ArrayValue = array.new_float()
+    var ArrayIndex =  array.new_int()
+    var line ZZLine = na
+    var line Sline = na
+    var line Rline = na
+    var label Label  = na
+    PASS = 0
+    HighPivot = ta.pivothigh(PP,PP)
+    LowPivot = ta.pivotlow(PP,PP)
+    HighValue = ta.valuewhen(HighPivot ,High[PP], 0)
+    LowValue = ta.valuewhen(LowPivot ,Low[PP], 0)
+    HighIndex = ta.valuewhen(HighPivot ,Bar_Index[PP], 0)
+    LowIndex = ta.valuewhen(LowPivot ,Bar_Index[PP], 0)
+    Correct_HighPivot = 0.0
+    Correct_LowPivot =  0.0
+    if HighPivot  and  LowPivot
+        if ArrayType.size() == 0
+            PASS := 1
+        else if ArrayType.size() >= 1
+            if ((ArrayType.get(ArrayType.size() - 1)) == "L" or
+             (ArrayType.get(ArrayType.size() - 1)) == "LL")
+                if LowPivot < ArrayValue.get(ArrayType.size() - 1)
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                    Correct_LowPivot :=  LowValue
+                else
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H" ) ///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                Correct_HighPivot := HighValue
+            else if (ArrayType.get(ArrayType.size() - 1)) == "H" or
+             (ArrayType.get(ArrayType.size() - 1)) == "HH"
+                if HighPivot > ArrayValue.get(ArrayType.size() - 1)
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H")///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                    Correct_HighPivot := HighValue
+                else
+                    array.push(ArrayType,ArrayType.size()>2?  ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                Correct_LowPivot :=  LowValue
+            else if (ArrayType.get(ArrayType.size() - 1)) == "LH"
+                if HighPivot < ArrayValue.get(ArrayType.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2?  ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                    Correct_LowPivot :=  LowValue
+                else if HighPivot > ArrayValue.get(ArrayType.size() - 1)
+                    if close < ArrayValue.get(ArrayType.size() - 1)
+                        array.remove(ArrayType,ArrayType.size() - 1)
+                        array.remove(ArrayValue,ArrayValue.size() - 1)
+                        array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                        array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H")///////////////////////////////Here
+                        array.push(ArrayValue, HighValue)
+                        array.push(ArrayIndex, HighIndex)
+                        Correct_HighPivot := HighValue
+                    else if close > ArrayValue.get(ArrayType.size() - 1)
+                        array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                        array.push(ArrayValue, LowValue)
+                        array.push(ArrayIndex, LowIndex)
+                        Correct_LowPivot :=  LowValue
+            else if (ArrayType.get(ArrayType.size() - 1)) == "HL"
+                if LowPivot > ArrayValue.get(ArrayType.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H" ) ///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                    Correct_HighPivot := HighValue
+                else if LowPivot < ArrayValue.get(ArrayType.size() - 1)
+                    if close > ArrayValue.get(ArrayType.size() - 1)
+                        array.remove(ArrayType,ArrayType.size() - 1)
+                        array.remove(ArrayValue,ArrayValue.size() - 1)
+                        array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                        array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                        array.push(ArrayValue, LowValue)
+                        array.push(ArrayIndex, LowIndex)
+                        Correct_LowPivot :=  LowValue
+                    else if close < ArrayValue.get(ArrayType.size() - 1)
+                        array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H")///////////////////////////////Here
+                        array.push(ArrayValue, HighValue)
+                        array.push(ArrayIndex, HighIndex)
+                        Correct_HighPivot := HighValue
+    else if  HighPivot
+        if ArrayType.size() == 0
+            array.insert(ArrayType, 0, "H")
+            array.insert(ArrayValue, 0, HighValue)
+            array.insert(ArrayIndex, 0, HighIndex)
+            Correct_HighPivot := HighValue
+        else if ArrayType.size() >= 1
+            if ((ArrayType.get(ArrayType.size() - 1)) == "L" or
+             (ArrayType.get(ArrayType.size() - 1)) == "HL" or
+             (ArrayType.get(ArrayType.size() - 1)) == "LL")
+                if HighPivot > ArrayValue.get(ArrayType.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H" ) ///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                    Correct_HighPivot := HighValue
+                else if  HighPivot < ArrayValue.get(ArrayType.size() - 1)
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                    Correct_LowPivot :=  LowValue
+            else if (ArrayType.get(ArrayType.size() - 1)) == "H" or
+             (ArrayType.get(ArrayType.size() - 1)) == "HH" or
+             (ArrayType.get(ArrayType.size() - 1)) == "LH"
+                if (ArrayValue.get(ArrayValue.size() - 1)) < HighValue
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H")///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                    Correct_HighPivot := HighValue
+    else if LowPivot
+        if ArrayType.size() == 0
+            array.insert(ArrayType, 0, "L")
+            array.insert(ArrayValue, 0, LowValue)
+            array.insert(ArrayIndex, 0, LowIndex)
+            Correct_LowPivot :=  LowValue
+        else if ArrayType.size() >= 1
+            if (ArrayType.get(ArrayType.size() - 1)) == "H" or
+             (ArrayType.get(ArrayType.size() - 1)) == "HH" or
+             (ArrayType.get(ArrayType.size() - 1)) == "LH"
+                if LowPivot < ArrayValue.get(ArrayType.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2?  ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                    Correct_LowPivot :=  LowValue
+                else if LowPivot > ArrayValue.get(ArrayType.size() - 1)
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < HighValue ? "HH" : "LH" : "H")///////////////////////////////Here
+                    array.push(ArrayValue, HighValue)
+                    array.push(ArrayIndex, HighIndex)
+                    Correct_HighPivot := HighValue
+            else if (ArrayType.get(ArrayType.size() - 1)) == "L" or
+             (ArrayType.get(ArrayType.size() - 1)) == "HL" or
+             (ArrayType.get(ArrayType.size() - 1)) == "LL"
+                if (ArrayValue.get(ArrayValue.size() - 1)) > LowValue
+                    array.remove(ArrayType,ArrayType.size() - 1)
+                    array.remove(ArrayValue,ArrayValue.size() - 1)
+                    array.remove(ArrayIndex,ArrayIndex.size() - 1)
+                    array.push(ArrayType,ArrayType.size()>2? ArrayValue.get(ArrayType.size() - 2) < LowValue ? "HL" : "LL" : "L")///////////////////////////////Here
+                    array.push(ArrayValue, LowValue)
+                    array.push(ArrayIndex, LowIndex)
+                    Correct_LowPivot :=  LowValue
+    if ArrayType.size() > 2
+        X1 = ArrayIndex.get(ArrayIndex.size()-2)
+        Y1 = ArrayValue.get(ArrayIndex.size()-2)
+        X2 = ArrayIndex.get(ArrayIndex.size()-1)
+        Y2 = ArrayValue.get(ArrayIndex.size()-1)
+        T1 = ArrayType.get(ArrayIndex.size()-1)
+        if Show_Line
+            ZZLine := line.new( X1 , Y1 , X2 , Y2 ,color = Color_Line, style = Style_Line , width = Width_Line )
+        if Show_Label
+            Label := label.new(x = X2 , y = Y2 , text = T1, color = color.rgb(255, 255, 255, 100) ,
+             style = T1 == "LL" or T1 == "HL" ? label.style_label_up : label.style_label_down ,textcolor = Color_Label , size = Size_Label)
+        if line.get_x1(ZZLine) == line.get_x1(ZZLine[1])
+            label.delete(Label[1])
+            line.delete(ZZLine[1])
+        if Show_Support == true and ArrayType.size() > 2
+            if ArrayType.get(ArrayType.size()-1) == 'LL' or ArrayType.get(ArrayType.size()-1) == 'HL'
+                line.delete(Sline[1])
+                Sline := line.new(X2 , Y2, X2+1 , Y2, extend = extend.right , style = STYLE_LINE , color = color.rgb(7, 110, 10), width = 2)
+        if Show_Resistance == true and ArrayType.size() > 2
+            if ArrayType.get(ArrayType.size()-1) == 'HH' or ArrayType.get(ArrayType.size()-1) == 'LH'
+                line.delete(Rline[1])
+                Rline := line.new(X2 , Y2, X2+1 , Y2, extend = extend.right , style = STYLE_LINE , color = color.rgb(114, 7, 7), width = 2)
+
+
+
+
+
+//Call Function
+ZigZag(open ,high ,low ,close ,bar_index ,PPShTZ , ShShTZ ,ShTZLS , ShTZLC, ShTZLW ,ShShTL ,ShTLC , ShTLS , Show_Supportmn , Show_Resistancemn )
+ZigZag(open ,high ,low ,close ,bar_index ,PPLTZ , ShLTZ ,LTZLS , LTZLC, LTZLW ,LShTL ,LTLC ,LTLS , Show_SupportMJ , Show_ResistanceMJ )
+
+////////////////////////////////////////////////
+
+//@version=5
+
+bullC       = input.color(defval = #14D990, title = "Bull Color", group = "Smart Money Concepts", inline = "7")
+bearC       = input.color(defval = #F24968, title = "Bear Color", group = "Smart Money Concepts", inline = "7")
+showInt     = input.bool(defval = true, title = "Show Internals", group = "Smart Money Concepts")
+intSens     = input.int(3, "Internals Sensitivity", options =  [3 , 5 , 8 ], group = "Smart Money Concepts", inline = "20")
+intStru     = input.string(defval = "All", title = "Internal Structure", options = ["All", "BoS", "CHoCH"], inline = "30", group = "Smart Money Concepts")
+showExt     = input.bool(defval = true, title = "Show Externals" ,group = "Smart Money Concepts")
+extSens     = input.int(25, "Externals Sensitivity", options = [10, 25, 50],group = "Smart Money Concepts", inline = "21")
+extStru     = input.string(defval = "All", title = "External Structure", options = ["All", "BoS", "CHoCH"], inline = "31", group = "Smart Money Concepts")
+showOB      = input.bool(defval = true, title = "Show Order Blocks" ,group = "Swing Blocks")
+showLast    = input.int(defval = 10, title = "Swing Order Blocks", minval = 0, group = "Swing Blocks")
+showHHLH    = input.bool(defval = true, title = "Show HH/LH", group = "Swing Blocks")
+showHLLL    = input.bool(defval = true, title = "Show LH/LL", group = "Swing Blocks")
+showAOE     = input.bool(defval = true, title = "Show Area of Interest", group = "Swing Blocks")
+show1D      = input.bool(defval = true, title = "Show Previous Day High", group = "High/Low")
+show1DLab   = input.bool(defval = true, title = "Show 1 Day Labels", group = "High/Low")
+show4H      = input.bool(defval = true, title = "Show 4 Hour High", group = "High/Low")
+show4hLab   = input.bool(defval = true, title = "Show 4 Hour Labels", group = "High/Low")
+showFVG     = input.bool(defval = true, title = "Show Fair Value Gaps", group = "FVG")
+contract    = input.bool(defval = false, title = "Contract Violated FVG", group = "FVG")
+closeOnly   = input.bool(defval = false, title = "Show Closest Up/Down FVG Only", group = "FVG")
+fvgcol      = input.color(defval = #F2B807, title = "FVG Color", group = "FVG")
+fvgtra      = input.int(defval = 80, minval = 0, maxval = 100, title = "FVG Transparency", group = "FVG")
+
+showFibs    = input.bool(defval = true, title = "Show Auto Fibs", group = "Auto Fibs")
+// extSensFibs = input.int(25, "Fibs Sensitivity", options = [10, 25, 50], group = "Auto Fibs", inline = "22")
+show236     = input.bool(defval = true,  title = "", inline = "1", group = "Auto Fibs")
+show382     = input.bool(defval = true,  title = "", inline = "2", group = "Auto Fibs")
+show5       = input.bool(defval = true,    title = "", inline = "3", group = "Auto Fibs")
+show618     = input.bool(defval = true,  title = "", inline = "4", group = "Auto Fibs")
+show786     = input.bool(defval = true,  title = "", group = "Auto Fibs", inline = "5")
+fib1        = input.float(defval = .236, title = "", minval = 0, step = 0.01, inline = "1", group = "Auto Fibs")
+fib2        = input.float(defval = .382, title = "", minval = 0, step = 0.01, inline = "2", group = "Auto Fibs")
+fib3        = input.float(defval = .5,   title = "", minval = 0, step = 0.01, inline = "3", group = "Auto Fibs")
+fib4        = input.float(defval = .618, title = "", minval = 0, step = 0.01, inline = "4", group = "Auto Fibs")
+fib5        = input.float(defval = .786, title = "", minval = 0, step = 0.01, group = "Auto Fibs", inline = "5")
+fib1col     = input.color(title = "", defval = color.gray, inline = "1"  , group = "Auto Fibs")
+fib2col     = input.color(title = "", defval = color.lime, inline = "2"  , group = "Auto Fibs")
+fib3col     = input.color(title = "", defval = color.yellow, inline = "3", group = "Auto Fibs")
+fib4col     = input.color(title = "", defval = color.orange, inline = "4", group = "Auto Fibs")
+fib5col     = input.color(title = "", defval = color.red   , group = "Auto Fibs", inline = "5")
+
+var bigData = map.new<string, float>()
+
+if bigData.size() == 0
+
+    bigData.put("moving", 0)
+    bigData.put("upaxis", 0.0)
+    bigData.put("upaxis2", 0)
+    bigData.put("dnaxis", 0.0)
+    bigData.put("dnaxis2", 0)
+    bigData.put("upside", 1)
+    bigData.put("downside", 1)
+
+[pdHigh, pdLow, dayHigh, dayLow, pdBar, dayBar] = request.security(syminfo.tickerid, "1D", [high[1], low[1], high, low, time[1], time])
+
+var highArr = array.new_float(), var lowArr  = array.new_float()
+var timeArr = array.new_int  (), var volArr  = array.new_float()
+var closeArr = array.new_float(), var openArr = array.new_float()
+
+highArr.unshift(high), lowArr.unshift(low)
+timeArr.unshift(time), volArr.unshift(volume)
+closeArr.unshift(close), openArr.unshift(open)
+
+type rollingTF
+
+    float highTF                  = 0
+    float lowTF                   = 1e8
+    int   highTFt                 = 0
+    int   lowTFt                  = 0
+    float volTF                   = 0
+    map   <string, line >         rTFdraw
+    map   <string, label>         rTFlabel
+
+method tfDraw(int tfDiff, bool showRollingLab, string tf, bool showLevels) =>
+
+
+    TFhrdata = rollingTF.new(), var volRolling = array.new<float>()
+
+    if highArr.size() > tfDiff
+
+        for i = 0 to tfDiff
+
+            if showLevels and barstate.islast
+
+                getHigh = highArr.get(i), getLow = lowArr.get(i),
+                             getTime = timeArr.get(i)
+
+                TFhrdata.highTF := math.max(TFhrdata.highTF, getHigh)
+                TFhrdata.lowTF  := math.min(TFhrdata.lowTF , getLow )
+
+                if TFhrdata.highTF == getHigh
+
+                    TFhrdata.highTFt := timeArr.get(i)
+
+                if TFhrdata.lowTF == getLow
+
+                    TFhrdata.lowTFt  := timeArr.get(i)
+
+            TFhrdata.volTF += volArr.get(i)
+
+        volRolling.push(TFhrdata.volTF)
+
+        var lineDraw = rollingTF.new(rTFdraw = map.new<string, line>(), rTFlabel = map.new<string, label>())
+
+        if showLevels
+
+            switch lineDraw.rTFdraw.size() == 0
+
+                true =>  lineDraw.rTFdraw.put("High", line.new(TFhrdata.highTFt, TFhrdata.highTF, time, TFhrdata.highTF,
+                                                 xloc = xloc.bar_time, color = color.aqua)),
+                         lineDraw.rTFdraw.put("Low" , line.new(TFhrdata.lowTFt , TFhrdata.lowTF , time, TFhrdata.lowTF ,
+                                                 xloc = xloc.bar_time, color = color.aqua))
+
+                =>       lineDraw.rTFdraw.get("High").set_xy1(TFhrdata.highTFt, TFhrdata.highTF),
+                         lineDraw.rTFdraw.get("High").set_xy2(time, TFhrdata.highTF),
+
+                         lineDraw.rTFdraw.get("Low").set_xy1(TFhrdata.lowTFt, TFhrdata.lowTF),
+                         lineDraw.rTFdraw.get("Low").set_xy2(time, TFhrdata.lowTF)
+
+            if showRollingLab
+
+                switch lineDraw.rTFlabel.size() == 0
+
+                    true =>  lineDraw.rTFlabel.put("High", label.new(time, TFhrdata.highTF, xloc = xloc.bar_time,
+                                                         textcolor = color.aqua,
+                                                         text      = tf + "H",
+                                                         size      = size.tiny,
+                                                         style     = label.style_label_left,
+                                                         color     = #00000000
+                                                         )),
+                             lineDraw.rTFlabel.put("Low" , label.new(time, TFhrdata.lowTF , xloc = xloc.bar_time,
+                                                         textcolor = color.aqua,
+                                                         text      = tf + "L",
+                                                         size      = size.tiny,
+                                                         style     = label.style_label_left,
+                                                         color     = #00000000
+                                                         ))
+
+                    =>       lineDraw.rTFlabel.get("High") .set_xy(time, TFhrdata.highTF),
+                             lineDraw.rTFlabel.get("Low")  .set_xy(time, TFhrdata.lowTF)
+
+
+    [TFhrdata.volTF, volRolling]
+
+
+
+tfDrawLower(bool showRollingLab, simple string tf, bool showLevels) =>
+
+    simple int end = switch tf
+
+        "240" => 240
+        "1D"  => 1440
+
+
+    [o, h, l, c, v, t] = request.security_lower_tf(syminfo.tickerid, "1", [open, high, low, close, volume, time])
+
+
+    var oArr = array.new_float()
+    var hArr = array.new_float()
+    var lArr = array.new_float()
+    var cArr = array.new_float()
+    var vArr = array.new_float()
+    var tArr = array.new_int()
+
+    TFhrdata = rollingTF.new(), var volRolling = array.new<float>()
+
+    if h.size() > 0
+
+        for i = 0 to h.size() - 1
+
+            oArr.push(o.get(i))
+            hArr.push(h.get(i))
+            lArr.push(l.get(i))
+            cArr.push(c.get(i))
+            vArr.push(v.get(i))
+            tArr.push(t.get(i))
+
+            if hArr.size() > end
+
+                oArr.shift()
+                hArr.shift()
+                lArr.shift()
+                cArr.shift()
+                vArr.shift()
+                tArr.shift()
+
+
+        for i = 0 to hArr.size() - 1
+
+            if showLevels
+
+
+                getHigh = hArr.get(i), getLow = lArr.get(i),
+                             getTime = tArr.get(i)
+
+                TFhrdata.highTF := math.max(TFhrdata.highTF, getHigh)
+                TFhrdata.lowTF  := math.min(TFhrdata.lowTF , getLow)
+
+                if TFhrdata.highTF == getHigh
+
+                    TFhrdata.highTFt := tArr.get(i)
+
+                if TFhrdata.lowTF == getLow
+
+                    TFhrdata.lowTFt  := tArr.get(i)
+
+            TFhrdata.volTF  += vArr.get(i)
+
+        volRolling.push(TFhrdata.volTF)
+
+        var lineDraw = rollingTF.new(rTFdraw = map.new<string, line>(), rTFlabel = map.new<string, label>())
+
+        if showLevels
+
+            switch lineDraw.rTFdraw.size() == 0
+
+                true =>  lineDraw.rTFdraw.put("High", line.new(TFhrdata.highTFt, TFhrdata.highTF, time, TFhrdata.highTF,
+                                                 xloc = xloc.bar_time, color = color.aqua)),
+                         lineDraw.rTFdraw.put("Low" , line.new(TFhrdata.lowTFt , TFhrdata.lowTF , time, TFhrdata.lowTF ,
+                                                 xloc = xloc.bar_time, color = color.aqua))
+
+                =>       lineDraw.rTFdraw.get("High").set_xy1(TFhrdata.highTFt, TFhrdata.highTF),
+                         lineDraw.rTFdraw.get("High").set_xy2(time, TFhrdata.highTF),
+
+                         lineDraw.rTFdraw.get("Low").set_xy1(TFhrdata.lowTFt, TFhrdata.lowTF),
+                         lineDraw.rTFdraw.get("Low").set_xy2(time, TFhrdata.lowTF)
+
+            if showRollingLab
+
+                switch lineDraw.rTFlabel.size() == 0
+
+                    true =>  lineDraw.rTFlabel.put("High", label.new(time, TFhrdata.highTF, xloc = xloc.bar_time,
+                                                         textcolor = color.aqua,
+                                                         text      = tf + "H",
+                                                         size      = size.tiny,
+                                                         style     = label.style_label_left,
+                                                         color     = #00000000
+                                                         )),
+                             lineDraw.rTFlabel.put("Low" , label.new(time, TFhrdata.lowTF , xloc = xloc.bar_time,
+                                                         textcolor = color.aqua,
+                                                         text      = tf + "L",
+                                                         size      = size.tiny,
+                                                         style     = label.style_label_left,
+                                                         color     = #00000000
+                                                         ))
+
+                    =>       lineDraw.rTFlabel.get("High") .set_xy(time, TFhrdata.highTF),
+                             lineDraw.rTFlabel.get("Low")  .set_xy(time, TFhrdata.lowTF)
+
+
+    [TFhrdata.volTF, volRolling]
+
+
+var r4hrbars = math.floor(timeframe.in_seconds("240") / timeframe.in_seconds(timeframe.period))
+var rDbars   = math.floor(timeframe.in_seconds("1D") / timeframe.in_seconds(timeframe.period))
+
+[vol4hr, vol4hrArr] = switch
+
+    timeframe.in_seconds() <= 60 => r4hrbars.tfDraw(show4hLab, "240", show4H)
+    =>                              tfDrawLower(show4hLab, "240", show4H)
+
+
+[vol1D, vol1DArr] = switch
+
+    timeframe.in_seconds() <= 60 => rDbars.tfDraw(show1DLab, "1D", show1D)
+    =>                              tfDrawLower(show1DLab, "1D", show1D)
+
+calculatePivots(length)=>
+
+    var int intraCalc = 0
+
+
+    if bar_index > length + 1
+
+        up  = highArr.slice(0, length).max()
+        dn  = lowArr .slice(0, length).min()
+
+        cHi = highArr.get(length)
+        cLo = lowArr .get(length)
+
+        intraCalc := switch
+
+            cHi > up => 0
+            cLo < dn => 1
+            =>          intraCalc[1]
+
+        topSwing = switch
+
+            intraCalc == 0 and intraCalc[1] != 0 => cHi
+            =>                                      0
+
+        botSwing = switch
+
+            intraCalc == 1 and intraCalc[1] != 1 => cLo
+            =>                                      0
+
+
+        [topSwing, botSwing]
+
+
+[bigUpper    , bigLower   ]     = calculatePivots(extSens)
+[smallUpper  , smallLower ]     = calculatePivots(intSens)
+
+
+var label [] upLabel = array.new_label(1)
+var label [] dnLabel = array.new_label(1)
+
+
+var box [] highBlock = array.new_box()
+var box [] lowBlock  = array.new_box()
+
+
+
+drawChar(x, y, str, col, down) =>
+
+    style = switch down
+
+        true => label.style_label_down
+        =>      label.style_label_up
+
+    line.new (int(x), y, bar_index, y, color = col, style = line.style_dashed)
+    label.new(math.round(math.avg(x, bar_index)), y, str, color = #00000000, textcolor = col, style = style, size = size.small)
+
+
+drawStructureExt() =>
+
+    var int counter = 0
+
+    if bigUpper != 0
+        bigData.put("upside", 1)
+        x1 = bar_index - extSens
+
+        txt = switch bigUpper > bigData.get("upaxis")
+
+            true => 'HH'
+            =>      'LH'
+
+        if showHHLH
+
+            upLabel.set(0, label.new(x1, bigUpper, txt,
+
+                          color     = color.new(color.white, 100),
+                          textcolor = bearC,
+                          style     = label.style_label_down,
+                          size      = size.small
+                          ))
+        if showOB
+            highBlock.push(box.new(x1, bigUpper, last_bar_index + 5, bigUpper * .998,
+                         border_color = color.new(color.red, 75),
+                         bgcolor      = color.new(color.red, 95)
+                         ))
+
+        bigData.put("upaxis" , bigUpper)
+        bigData.put("upaxis2", x1)
+
+        counter := 1
+
+    if bigLower != 0
+        bigData.put("downside", 1)
+
+        x1 = bar_index - extSens
+
+        txt = switch bigLower < bigData.get("dnaxis")
+
+            true => "LL"
+            =>      "HL"
+
+        if showHLLL == true
+            dnLabel.set(0, label.new(x1, bigLower, txt, color = #ffffff00,
+                         textcolor = bullC,
+                         style     = label.style_label_up,
+                         size      = size.small
+                         ))
+        if showOB
+            lowBlock.push(box.new(x1, bigLower, last_bar_index + 5, bigLower * 1.002,
+                          border_color = color.new(color.blue, 75),
+                          bgcolor      = color.new(color.blue, 95)
+                          ))
+
+        bigData.put("dnaxis" , bigLower)
+        bigData.put("dnaxis2", x1)
+
+        counter := -1
+
+
+    if showExt
+        if ta.crossover(close, bigData.get("upaxis"))
+            if bigData.get("upside") != 0
+
+                str = switch bigData.get("moving") < 0
+
+                    true => extStru != "BoS"   ? 'CHoCH' : ""
+                    =>      extStru != 'CHoCH' ? 'BoS'   : ""
+
+                if extStru == "All" or str.contains(extStru, str)
+                    drawChar(bigData.get("upaxis2"), bigData.get("upaxis"), str, bullC, true)
+
+                bigData.put("upside", 0)
+                bigData.put("moving", 1)
+
+        if ta.crossunder(close, bigData.get("dnaxis"))
+
+            if bigData.get("downside") != 0
+
+                str = switch bigData.get("moving") > 0
+
+                    true => extStru != "BoS"   ? 'CHoCH' : ""
+                    =>      extStru != 'CHoCH' ? 'BoS'   : ""
+
+                if extStru == "All" or str.contains(extStru, str)
+                    drawChar(bigData.get("dnaxis2"), bigData.get("dnaxis"), str, bearC, false)
+
+                bigData.put("downside", 0)
+                bigData.put("moving", -1)
+
+    counter
+
+counter = drawStructureExt()
+
+method updateBox(array<box> id) =>
+
+    if id.size() > 0
+        for i = 0 to id.size() - 1
+            id.get(i).set_right(last_bar_index + 5)
+
+method cleanseLevel(array<box> id, bool isHighBlock) =>
+
+    if id.size() > 0
+
+        for i = id.size() - 1 to 0
+
+            condition = switch isHighBlock
+
+                true => close >= id.get(i).get_top()
+                =>      close <= id.get(i).get_bottom()
+
+            if condition
+                id.remove(i).delete()
+
+        if id.size() > showLast and showLast != 0
+            for i = id.size() - showLast to 0
+                id.remove(i).delete()
+
+highBlock.cleanseLevel(true)
+lowBlock .cleanseLevel(false)
+
+if barstate.islast
+
+    highBlock.updateBox()
+    lowBlock .updateBox()
+
+
+
+method updateMain(line id) =>
+
+    hi = 0.0
+    lo = 1e8
+
+    if showFibs
+
+        [bigUpperFibs, bigLowerFibs]    = calculatePivots(25)
+
+        var int counterFibs = 0
+
+        if bigUpperFibs != 0
+            counterFibs := 1
+
+        if bigLowerFibs != 0
+            counterFibs := -1
+
+        if counterFibs == 1
+            hi := 0.0
+
+            id.set_xy1(int(bigData.get("upaxis2")), bigData.get("upaxis"))
+
+            for i = 0 to bar_index - int(bigData.get("dnaxis2"))
+
+                getLow = lowArr.get(i)
+
+                lo := math.min(getLow, lo)
+
+                if lo == getLow
+                    id.set_xy2(bar_index - i, lo)
+
+        else if counterFibs == -1
+
+            lo := 1e8
+            id.set_xy1(int(bigData.get("dnaxis2")), bigData.get("dnaxis"))
+
+            for i = 0 to bar_index - bigData.get("upaxis2")
+
+                getHigh = highArr.get(i)
+                hi     := math.max(highArr.get(i), hi)
+
+                if hi == getHigh
+
+                    id.set_xy2(bar_index - i, hi)
+
+        if id.get_x2() < id.get_x1()
+
+            x2 = id.get_x2(), x1 = id.get_x1()
+            y2 = id.get_y2(), y1 = id.get_y1(),
+
+                     id.set_xy2(x1, y1),
+                     id.set_xy1(x2, y2)
+
+
+        switch id.get_y2() < id.get_y1()
+
+            true => id.set_color(#F24968)
+            =>      id.set_color(#14D990)
+
+    0
+
+
+var main = line.new(dnLabel.first().get_x(), dnLabel.first().get_y(), upLabel.first().get_x(), upLabel.first().get_y(),
+                                                 style = line.style_dashed,
+                                                 width = 2
+                                                 )
+
+
+main.updateMain()
+
+quickLine(getX2, y, color) =>
+
+    line.new(getX2, y, bar_index + 5, y, color = color.new(color, 75))
+
+quickLabel(y, txt, color) =>
+
+    label.new(bar_index + 5, y, text = str.tostring(txt), color = #00000000, style = label.style_label_left, textcolor = color)
+
+
+drawFibs() =>
+
+    if barstate.islast
+
+        var fibLine = array.new<line>(5)
+        var fibLab = array.new<label>(5)
+
+        if fibLine.size() > 0
+            for i = 0 to fibLine.size() - 1
+
+                fibLine .get(i).delete()
+                fibLab  .get(i).delete()
+
+
+        if showFibs
+
+            getY2 = main.get_y2(), sub   = main.get_y1() - getY2,
+            getX1 = main.get_x1(), getX2 = main.get_x2()
+
+            for i = 0 to fibLine.size() - 1
+
+                mod = i % fibLine.size() - 1
+
+                [y, col, txt] = switch mod
+
+                    0 => [sub * fib1 + getY2, show236 ? fib1col : color.new(chart.bg_color, 100), fib1]
+                    1 => [sub * fib2 + getY2, show382 ? fib2col : color.new(chart.bg_color, 100), fib2]
+                    2 => [sub * fib3 + getY2, show5   ? fib3col : color.new(chart.bg_color, 100), fib3]
+                    3 => [sub * fib4 + getY2, show618 ? fib4col : color.new(chart.bg_color, 100), fib4]
+                    =>   [sub * fib5 + getY2, show786 ? fib5col : color.new(chart.bg_color, 100), fib5]
+
+                fibLine.set(i, quickLine  (getX2, y, col))
+                fibLab .set(i, quickLabel (y, txt, col))
+
+
+drawFibs()
+
+
+drawStructureInternals() =>
+
+    if showInt
+
+        var keyValues = map.new<string, float>()
+
+        if keyValues.size() == 0
+            keyValues.put("movingSmall", 0)
+
+        if smallUpper != 0
+
+            keyValues.put("upsideSmall", 1)
+            keyValues.put("upaxisSmall", smallUpper)
+            keyValues.put("upaxis2Small", bar_index - intSens)
+
+        if smallLower != 0
+
+            keyValues.put("downsideSmall", 1)
+            keyValues.put("dnaxisSmall", smallLower)
+            keyValues.put("dnaxis2Small", bar_index - intSens)
+
+
+        if ta.crossover(close, keyValues.get("upaxisSmall"))
+            if keyValues.get("upsideSmall") != 0
+
+                str = switch
+
+                    keyValues.get("movingSmall") < 0 =>     intStru != "BoS"   ? 'I-CHoCH' : ""
+                    =>                                      intStru != "CHoCH" ? 'I-BoS'   : ""
+
+                if intStru == "All" or str.contains(str, intStru)
+
+                    drawChar(keyValues.get("upaxis2Small"), keyValues.get("upaxisSmall"), str, bullC, true)
+
+                keyValues.put("upsideSmall", 0)
+                keyValues.put("movingSmall", 1)
+
+        if ta.crossunder(close, keyValues.get("dnaxisSmall"))
+            if keyValues.get("downsideSmall") != 0
+
+                str = switch
+
+                    keyValues.get("movingSmall") > 0 => intStru != "BoS"   ? 'I-CHoCH' : ""
+                    =>                                  intStru != "CHoCH" ? 'I-BoS'   : ""
+
+                if intStru == "All" or str.contains(str, intStru)
+
+                    drawChar(keyValues.get("dnaxis2Small"), keyValues.get("dnaxisSmall"), str, bearC, false)
+
+                keyValues.put("downsideSmall", 0)
+                keyValues.put("movingSmall", -1)
+
+
+drawStructureInternals()
+
+
+drawAOE() =>
+
+    atr = ta.atr(14)
+
+    if showAOE
+
+        if closeArr.size() > 50
+
+            aoi    = closeArr.slice(0, 50)
+            aoi2   = openArr .slice(0, 50)
+
+            maxaoiH = math.max(aoi.max(), aoi2.max())
+            minaoiL = math.min(aoi.min(), aoi2.min())
+
+            var aoeLevels = map.new<string, box>()
+
+            if aoeLevels.size() == 0
+
+                aoeLevels.put("High",
+
+                             box.new(bar_index[50], maxaoiH * 1.01, bar_index + 5, maxaoiH,
+                             border_color = #00000000,
+                             bgcolor      = color.new(#F24968, 90),
+                             text         = "Area of Interest" ,
+                             text_size    = size.small,
+                             text_color   = color.new(#F24968, 33)
+                             ))
+
+                aoeLevels.put("Low",
+
+                             box.new(bar_index[50], minaoiL, bar_index + 5, minaoiL * .99,
+                             border_color = #00000000,
+                             bgcolor      = color.new(#14D990, 90),
+                             text         = "Area of Interest" ,
+                             text_size    = size.small,
+                             text_color   = color.new(#14D990, 33)
+                             ))
+
+            getHighBox = aoeLevels.get("High")
+
+            if close <= getHighBox.get_top() * 1.01
+
+                getHighBox.set_lefttop      (bar_index[50], maxaoiH + atr)
+                getHighBox.set_rightbottom  (bar_index + 5,  maxaoiH)
+                getHighBox.set_text         ("Area of Interest")
+
+            else
+
+                getHighBox.set_lefttop      (bar_index + 5, maxaoiH + atr)
+                getHighBox.set_rightbottom  (bar_index + 5,  maxaoiH + atr)
+                getHighBox.set_text         ("")
+
+            getLowBox = aoeLevels.get("Low")
+
+            if close >= getLowBox.get_bottom() * .99
+
+                getLowBox.set_lefttop     (bar_index[50],  minaoiL)
+                getLowBox.set_rightbottom (bar_index + 5,  minaoiL - atr)
+                getLowBox.set_text        ("Area of Interest")
+            else
+
+                getLowBox.set_lefttop     (bar_index + 5, minaoiL)
+                getLowBox.set_rightbottom (bar_index + 5, - atr)
+                getLowBox.set_text        ("")
+
+drawAOE()
+
+
+var table tab2 = table.new(position.top_right, 13, 13,  bgcolor = #20222C, border_color = #363843, frame_color = #363843, border_width = 1, frame_width = 1)
+
+nyHour   = hour  (timenow, "America/New_York")
+nyMinute = minute(timenow, "America/New_York")
+
+fvg(direction) =>
+
+    var fvgMat = matrix.new<float>(5), var fvgDrawings = array.new<box>()
+
+    fvgMat.add_col(0, array.from(math.sign(close - open), close, high, low, time))
+
+    if fvgMat.columns() > 3
+        fvgMat.remove_col(fvgMat.columns() - 1)
+
+    if fvgMat.row(0).sum() == direction
+
+        getDir = math.sign(direction)
+
+        [y, y1] = switch getDir
+
+            -1 => [fvgMat.get(3, 2), fvgMat.get(2, 0)]
+            =>    [fvgMat.get(3, 0), fvgMat.get(2, 2)]
+
+        col = switch closeOnly
+            true => #00000000
+            =>      color.new(fvgcol, fvgtra)
+
+        fvgDrawings.push(
+             box.new(int(fvgMat.get(4, 1)),y, last_bar_time, y1, xloc = xloc.bar_time,
+                 border_color = col, bgcolor = col)
+         )
+
+
+    fvgDrawings
+
+if showFVG
+
+    fvgDn = fvg(-3)
+    fvgUp = fvg(3)
+
+    if fvgDn.size() > 0
+
+        for i = fvgDn.size() - 1 to 0
+
+            getfvg = fvgDn.get(i)
+
+            if high >= getfvg.get_top()
+                getfvg.delete()
+                fvgDn.remove(i)
+
+            else if contract
+                if high > getfvg.get_bottom()
+                    getfvg.set_bottom(high)
+
+
+    if fvgUp.size() > 0
+
+        for i = fvgUp.size() - 1 to 0
+
+            getfvg = fvgUp.get(i)
+
+            if low <= getfvg.get_bottom()
+                getfvg.delete()
+                fvgUp.remove(i)
+
+            else if contract
+                if low < getfvg.get_top()
+                    getfvg.set_top(low)
+
+
+    if closeOnly and barstate.islast
+
+        minDist = matrix.new<float>(1, 2, 20e20)
+
+        if fvgDn.size() > 0
+            for i = fvgDn.size() - 1 to 0
+
+                getBottom = fvgDn.get(i).get_bottom()
+
+                minDist.set(0, 1, math.min(minDist.get(0, 1), math.abs(close - getBottom)))
+
+                if math.abs(close - getBottom) == minDist.get(0, 1)
+                    minDist.set(0, 0, i)
+
+                fvgDn.get(i).set_right(fvgDn.get(i).get_left())
+
+            fvgDn.get(int(minDist.get(0, 0))).set_bgcolor(color.new(fvgcol, fvgtra))
+            fvgDn.get(int(minDist.get(0, 0))).set_border_color(color.new(fvgcol, fvgtra))
+            fvgDn.get(int(minDist.get(0, 0))).set_right(last_bar_time)
+
+        minDist.set(0, 0, 0)
+        minDist.set(0, 1, 20e20)
+
+
+        if fvgUp.size() > 0
+            for i = fvgUp.size() - 1 to 0
+
+                getTop = fvgUp.get(i).get_top()
+
+                minDist.set(0, 1, math.min(minDist.get(0, 1), math.abs(close - getTop)))
+
+                if math.abs(close - getTop) == minDist.get(0, 1)
+                    minDist.set(0, 0, i)
+
+                fvgUp.get(i).set_right(fvgUp.get(i).get_left())
+
+
+            fvgUp.get(int(minDist.get(0, 0))).set_bgcolor(color.new(fvgcol, fvgtra))
+            fvgUp.get(int(minDist.get(0, 0))).set_border_color(color.new(fvgcol, fvgtra))
+            fvgUp.get(int(minDist.get(0, 0))).set_right(last_bar_time)
+
+
+
+calculateTimeDifference(timestamp1, timestamp2) =>
+    timeDifference = timestamp2 - timestamp1
+    hours = math.floor(timeDifference / 3600000)
+    minutes = math.floor((timeDifference % 3600000) / 60000)
+    [hours, minutes]
+
+
+dayAdjustment = (hour(timenow, "America/New_York") < 2) ? dayofmonth(timenow) + 1 : dayofmonth(timenow)
+dayAdjustment2 = nyHour >= 20 or nyHour < 2 ? dayofmonth(timenow) + 1 : dayofmonth(timenow)
+
+timeIsInRange(startHour, startMinute, endHour, endMinute) =>
+
+    (nyHour > startHour or (nyHour == startHour and nyMinute >= startMinute)) and (nyHour < endHour or (nyHour == endHour and nyMinute <= endMinute))
+
+
+[chartcol, timetilchange, stringCol, stringCol2] = switch
+
+    timeIsInRange(9, 30, 16, 0) => [#f24968  , timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 16, 0, 0), "New York", "Asia"]
+    timeIsInRange(20, 0, 2 , 0) => [#14D990  , timestamp("America/New_York", year(timenow), month(timenow), dayAdjustment, 2, 0, 0), "Asia", "London"]
+    timeIsInRange(3, 0, 11, 30) => [#F2B807  , timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 11, 30, 0), "London", "New York"]
+    => [color.gray, int(na), "Dead Zone", (nyHour > 16 or nyHour < 3) ? "London" : (nyHour >= 11 and nyHour < 20) ? "Asia" : "New York"]
+
+[hours, minutes] = calculateTimeDifference(timenow, timetilchange)
+
+timetilchange2 = switch
+
+    timeIsInRange(9, 30, 16, 0)  => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 20, 0, 0)
+    timeIsInRange(20, 0, 2 , 0)  => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 3, 0, 0)
+    timeIsInRange(3, 0, 11, 30)  => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 9, 30, 0)
+    => na
+
+
+if na(timetilchange2)
+    timetilchange2 := switch
+        nyHour < 9 or (nyHour == 9 and nyMinute < 30) => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 9, 30, 0)
+        nyHour < 20 or (nyHour >= 16 and nyHour < 20) => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 20, 0, 0)
+        nyHour < 3 or (nyHour >= 2 and nyHour < 3)    => timestamp("America/New_York", year(timenow), month(timenow), dayofmonth(timenow), 3, 0, 0)
+        => na
+
+[hours2, minutes2] = calculateTimeDifference(timenow, timetilchange2)
+
+method getActivity(array<float> id, float id2) =>
+
+    if id.size() > 0
+
+        volPerc1 = id.percentile_nearest_rank(10)
+        volPerc2 = id.percentile_nearest_rank(33)
+        volPerc3 = id.percentile_nearest_rank(50)
+        volPerc4 = id.percentile_nearest_rank(66)
+        volPerc5 = id.percentile_nearest_rank(90)
+
+        log.warning(str.tostring(volPerc1) + "\n" + str.tostring(volPerc2) + "\n" + str.tostring(volPerc3) + "\n" + str.tostring(volPerc4) + "\n" + str.tostring(volPerc5))
+
+        activity = switch
+
+            id2 <=  volPerc1 => "Very Low"
+            id2 <=  volPerc2 => "Low"
+            id2 <=  volPerc3 => "Average"
+            id2 <=  volPerc4 => "High"
+            =>                  "Very High"
+
+
+        activity
+
+
+if barstate.islast
+
+    hr4Act = vol4hrArr.getActivity(vol4hr)
+    D1Act  = vol1DArr .getActivity(vol1D)
+
+    str = str.tostring(timetilchange)
+    ch  = str.substring(str, str.pos(str, ".") + 1, str.length(str))
+    nu  = str.tonumber(ch) * 6
+    nu2 = str.substring(str.tostring(nu), 0, 2)
+
+
+    table.cell(tab2, 0, 2, text = "Session:"  ,       text_color = color.white, text_halign = text.align_left)
+    table.cell(tab2, 0, 3, text = "Session Close:"  , text_color = color.white, text_halign = text.align_left)
+    table.cell(tab2, 0, 4, text = "Next Session:"  , text_color = color.white, text_halign = text.align_left)
+    table.cell(tab2, 0, 5, text = "Next Session Open:"  , text_color = color.white, text_halign = text.align_left)
+
+    table.cell(tab2, 0, 6, text = "4-Hr Volume:"  ,   text_color = color.white, text_halign = text.align_left)
+    table.cell(tab2, 0, 7, text = "24-Hr Volume:"  ,  text_color = color.white, text_halign = text.align_left)
+
+    table.cell(tab2, 1, 2, text =  stringCol , text_color = color.white)
+    table.cell(tab2, 1, 3, text = stringCol != "Dead Zone" ? str.tostring(hours)+ "h" + str.tostring(minutes) + "m": "Dead Zone", text_color = color.white)
+    table.cell(tab2, 1, 4, text =stringCol2, text_color = color.white)
+    table.cell(tab2, 1, 5, text = str.tostring(hours2) + "h:" + str.tostring(minutes2) + "m", text_color = color.white)
+    table.cell(tab2, 1, 6, text = hr4Act, text_color = color.white)
+    table.cell(tab2, 1, 7, text = D1Act, text_color = color.white)
+
+
+nyHour2   = hour  (time, "America/New_York")
+nyMinute2 = minute(time, "America/New_York")
+
+timeIsInRange2(startHour, startMinute, endHour, endMinute) =>
+    if endHour >= startHour
+        (nyHour2 > startHour or (nyHour2 == startHour and nyMinute2 >= startMinute)) and
+         (nyHour2 < endHour or (nyHour2 == endHour and nyMinute2 <= endMinute))
+    else
+        (nyHour2 > startHour or (nyHour2 == startHour and nyMinute2 >= startMinute)) or
+         (nyHour2 < endHour or (nyHour2 == endHour and nyMinute2 <= endMinute))
+
+nyCol = input.color(defval = #f24968, title = "NY Color")
+asCol = input.color(defval = #14D990, title = "Asia Color")
+loCol = input.color(defval = #F2B807, title = "London Color")
+tra   = input.int(defval = 98, minval = 0, maxval = 100, title = "Transparency")
+
+bgcolor(timeIsInRange2(9, 30, 16, 0) ? color.new(nyCol, tra) : na)
+bgcolor(timeIsInRange2(20, 0, 2 , 0) ? color.new(asCol, tra) : na)
+bgcolor(timeIsInRange2(3, 0, 11, 30) ? color.new(loCol, tra) : na)
+///////////////////////
+//@version=5
+
+std1 = input.float(title = "STDEV 1", defval = 1, step = 0.1)
+std2 = input.float(title = "STDEV 2", defval = 2, step = 0.1)
+std3 = input.float(title = "STDEV 3", defval = 3, step = 0.1)
+
+showStd = input(false, title = "Show STDEV Bands")
+showPrev = input(false, title = "Show Previous VWAP")
+showPrevBand = input(false, title = "Show Previous STDEV = 1 Bands")
+bands = input.string(title = "STDEV Bands Timeframe", defval = "Day", options=["Day", "Week", "Month", "Quarter", "Year"])
+
+dLabel = input(true, "Day VWAP Label", group = "Labels", inline = "D")
+dColorLabel = input.color(#008000FF, "", group = "Labels", inline = "D")
+wLabel = input(true, "Week VWAP Label", group = "Labels", inline = "W")
+wColorLabel = input.color(#008080DD, "", group = "Labels", inline = "W")
+mLabel = input(false, "Month VWAP Label", group = "Labels", inline = "M")
+mColorLabel = input.color(#808000FF, "", group = "Labels", inline = "M")
+qLabel = input(false, "Quarter VWAP Label", group = "Labels", inline = "Q")
+qColorLabel = input.color(#801010FF, "", group = "Labels", inline = "Q")
+yLabel = input(false, "Year VWAP Label", group = "Labels", inline = "Y")
+yColorLabel = input.color(#091580FF, "", group = "Labels", inline = "Y")
+
+textColor = input.color(#FFFFFFFF, "Text Color", group = "Miscellaneous")
+size = input.int(2, title = "Label Size (0 = Auto, 1 - 5)", minval = 0, maxval = 5, group = "Miscellaneous")
+offset = input.int(0, title = "Label Offset", minval = 0, maxval = 1000, group = "Miscellaneous")
+
+showPrice = input(true, "Show Price Values?", group = "Miscellaneous")
+showSessType = input(true, "Show Session Type?", group = "Miscellaneous")
+
+rez1 = bands == "Day" ? "D" : bands == "Week" ? "W" : bands == "Month" ? "M" : bands == "Quarter" ? "3M" : "12M"
+
+newSessionD = ta.change(time("D"))
+newSessionW = ta.change(time("W"))
+newSessionM = ta.change(time("M"))
+newSessionQ = ta.change(time("3M"))
+newSessionY = ta.change(time("12M"))
+
+getVWAP(newSession) =>
+    p = hlc3 * volume
+    p := newSession ? hlc3 * volume : nz(p[1]) + hlc3 * volume
+
+    vol = 0.0
+    vol := newSession ? volume : nz(vol[1]) + volume
+
+    v = p / vol
+
+    // Incremental weighted standard deviation (rolling)
+    // http://people.ds.cam.ac.uk/fanf2/hermes/doc/antiforgery/stats.pdf (part 5)
+    // x[i] = hlc3[i], w[i] = volume[i], u[i] - v[i]
+
+    Sn = 0.0
+    Sn := newSession ? 0 : nz(Sn[1]) + volume * (hlc3 - nz(v[1])) * (hlc3 - v)
+    std = math.sqrt(Sn / vol)
+
+    [v, std]
+
+[vD, stdevD] = getVWAP(newSessionD)
+[vW, stdevW] = getVWAP(newSessionW)
+[vM, stdevM] = getVWAP(newSessionM)
+[vQ, stdevQ] = getVWAP(newSessionQ)
+[vY, stdevY] = getVWAP(newSessionY)
+
+vDplot = plot(vD, title = "VWAP - Daily", color = #00FF00FF, style = plot.style_circles, transp = 10, linewidth = 1)
+vWplot = plot(vW, title = "VWAP - Weekly", color = #00E2E2FF, style = plot.style_circles, transp = 10, linewidth = 2)
+vMplot = plot(vM, title = "VWAP - Monthly", color = #C0C000FF, style = plot.style_circles, transp = 10, linewidth = 3)
+vQplot = plot(vQ, title = "VWAP - Quarterly", color = #BF1111FF, style = plot.style_circles, transp = 10, linewidth = 4)
+vYplot = plot(vY, title = "VWAP - Yearly", color = #0921FFDD, style = plot.style_circles, transp = 10, linewidth = 4)
+
+v = rez1 == "W" ? vW : rez1 == "M" ? vM : rez1 == "3M" ? vQ : rez1 == "12M" ? vY : vD
+s = rez1 == "W" ? stdevW : rez1 == "M" ? stdevM : rez1 == "3M" ? stdevQ : rez1 == "12M" ? stdevY : stdevD
+
+vPlot = plot(v, title = "VWAP - Selected (transparent, not used)", color = #00000000)
+
+s1up = plot(showStd ? v + std1 * s : na, title = "VWAP - STDEV 1", color = #22FFFFDD, linewidth = 1)
+s1dn = plot(showStd ? v - std1 * s : na, title = "VWAP - STDEV 1", color = #22FFFFDD, linewidth = 1)
+s2up = plot(showStd ? v + std2 * s : na, title = "VWAP - STDEV 2", color = #44FFFFDD, style = plot.style_circles, linewidth = 1)
+s2dn = plot(showStd ? v - std2 * s : na, title = "VWAP - STDEV 2", color = #44FFFFDD, style = plot.style_circles, linewidth = 1)
+s3up = plot(showStd ? v + std3 * s : na, title = "VWAP - STDEV 3", color = #66FFFFDD, style = plot.style_circles, linewidth = 1)
+s3dn = plot(showStd ? v - std3 * s : na, title = "VWAP - STDEV 3", color = #66FFFFDD, style = plot.style_circles, linewidth = 1)
+
+fill(vPlot, s1up, title = "VWAP - S1 Fill (Up)", color = #11111122)
+fill(vPlot, s1dn, title = "VWAP - S1 Fill (Down)", color = #11111122)
+
+fill(s1up, s2up, title = "S1 - S2 Fill (Up)", color = #33333322)
+fill(s1dn, s2dn, title = "S1 - S2 Fill (Down)", color = #33333322)
+
+fill(s2up, s3up, title = "S2 - S3 Fill (Up)", color = #55555522)
+fill(s2dn, s3dn, title = "S2 - S3 Fill (Down)", color = #55555522)
+
+pvD = ta.valuewhen(newSessionD, vD[1], 0)
+pvW = ta.valuewhen(newSessionW, vW[1], 0)
+pvM = ta.valuewhen(newSessionM, vM[1], 0)
+pvQ = ta.valuewhen(newSessionQ, vQ[1], 0)
+pvY = ta.valuewhen(newSessionY, vY[1], 0)
+
+plot(showPrev ? pvD : na, title = "Previous VWAP - Daily", color = #00FF0099, style = plot.style_cross, transp = 10, linewidth = 1)
+plot(showPrev ? pvW : na, title = "Previous VWAP - Weekly", color = #40E20099, style = plot.style_cross, transp = 10, linewidth = 2)
+plot(showPrev ? pvM : na, title = "Previous VWAP - Monthly", color = #80C60099, style = plot.style_cross, transp = 10, linewidth = 3)
+plot(showPrev ? pvQ : na, title = "Previous VWAP - Quarterly", color = #BFA90099, style = plot.style_cross, transp = 10, linewidth = 4)
+plot(showPrev ? pvY : na, title = "Previous VWAP - Yearly", color = #FF8C0099, style = plot.style_cross, transp = 10, linewidth = 4)
+
+pvDS1up = ta.valuewhen(newSessionD, vD[1] + std1 * stdevD[1], 0)
+pvDS1dn = ta.valuewhen(newSessionD, vD[1] - std1 * stdevD[1], 0)
+pvWS1up = ta.valuewhen(newSessionW, vW[1] + std1 * stdevW[1], 0)
+pvWS1dn = ta.valuewhen(newSessionW, vW[1] - std1 * stdevW[1], 0)
+pvMS1up = ta.valuewhen(newSessionM, vM[1] + std1 * stdevM[1], 0)
+pvMS1dn = ta.valuewhen(newSessionM, vM[1] - std1 * stdevM[1], 0)
+pvQS1up = ta.valuewhen(newSessionQ, vQ[1] + std1 * stdevQ[1], 0)
+pvQS1dn = ta.valuewhen(newSessionQ, vQ[1] - std1 * stdevQ[1], 0)
+pvYS1up = ta.valuewhen(newSessionY, vY[1] + std1 * stdevY[1], 0)
+pvYS1dn = ta.valuewhen(newSessionY, vY[1] - std1 * stdevY[1], 0)
+
+plot(showPrevBand ? pvDS1up : na, title = "Previous VWAP S1 - Daily", color = #00FF0099, style = plot.style_cross, transp = 10, linewidth = 1)
+plot(showPrevBand ? pvDS1dn : na, title = "Previous VWAP S1 - Daily", color = #00FF0099, style = plot.style_cross, transp = 10, linewidth = 1)
+plot(showPrevBand ? pvWS1up : na, title = "Previous VWAP S1 - Weekly", color = #40E20099, style = plot.style_cross, transp = 10, linewidth = 2)
+plot(showPrevBand ? pvWS1dn : na, title = "Previous VWAP S1 - Weekly", color = #40E20099, style = plot.style_cross, transp = 10, linewidth = 2)
+plot(showPrevBand ? pvMS1up : na, title = "Previous VWAP S1 - Monthly", color = #80C60099, style = plot.style_cross, transp = 10, linewidth = 3)
+plot(showPrevBand ? pvMS1dn : na, title = "Previous VWAP S1 - Monthly", color = #80C60099, style = plot.style_cross, transp = 10, linewidth = 3)
+plot(showPrevBand ? pvQS1up : na, title = "Previous VWAP S1 - Quarterly", color = #BFA90099, style = plot.style_cross, transp = 10, linewidth = 4)
+plot(showPrevBand ? pvQS1dn : na, title = "Previous VWAP S1 - Quarterly", color = #BFA90099, style = plot.style_cross, transp = 10, linewidth = 4)
+plot(showPrevBand ? pvYS1up : na, title = "Previous VWAP S1 - Yearly", color = #FF8C0099, style = plot.style_cross, transp = 10, linewidth = 4)
+plot(showPrevBand ? pvYS1dn : na, title = "Previous VWAP S1 - Yearly", color = #FF8C0099, style = plot.style_cross, transp = 10, linewidth = 4)
+
+// Labels
+
+labelSize = size == 0 ? size.auto : size == 1 ? size.tiny : size == 2 ? size.small : size == 3 ? size.normal : size == 4 ? size.large : size.huge
+
+getLabel(x, price, prefix, col, textCol, isUp, newSession) =>
+    var label l = na
+
+    if not na(price)
+        if na(l)
+            l := label.new(x, price, color = col, textcolor = textCol, size = labelSize)
+
+        p = math.round(price / syminfo.mintick) * syminfo.mintick
+
+        label.set_x(l, x)
+        label.set_y(l, price)
+        label.set_style(l, isUp ? label.style_label_lower_left : label.style_label_upper_left)
+        label.set_text(l, prefix + "\n" + str.tostring(p, "0.00"))
+
+getLabel(math.max(0, bar_index - offset), showPrice and dLabel ? vD : na, "VWAP" + (showSessType ? " (Day)" : ""), dColorLabel, textColor, close[1] < vD, newSessionD)
+getLabel(math.max(0, bar_index - offset), showPrice and wLabel ? vW : na, "VWAP" + (showSessType ? " (Week)" : ""), wColorLabel, textColor, close[1] < vW, newSessionD)
+getLabel(math.max(0, bar_index - offset), showPrice and mLabel ? vM : na, "VWAP" + (showSessType ? " (Month)" : ""), mColorLabel, textColor, close[1] < vM, newSessionD)
+getLabel(math.max(0, bar_index - offset), showPrice and qLabel ? vQ : na, "VWAP" + (showSessType ? " (Quarter)" : ""), qColorLabel, textColor, close[1] < vQ, newSessionD)
+getLabel(math.max(0, bar_index - offset), showPrice and yLabel ? vY : na, "VWAP" + (showSessType ? " (Year)" : ""), yColorLabel, textColor, close[1] < vY, newSessionD)
+
+// end
